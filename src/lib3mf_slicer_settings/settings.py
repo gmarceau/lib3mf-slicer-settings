@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 
 import pydash as py_
 
-from .sections import FILAMENT_KEYS, PRINTER_KEYS, PROCESS_KEYS
+from .section import Section
+from .sections import SECTION_OF
 from .threemf import PathLike, ThreeMFError, _fmt, _rewrite_zip
 
 PROJECT_SETTINGS = "Metadata/project_settings.config"
@@ -85,10 +86,15 @@ def _mark_changed(config: dict[str, object], keys: list[str]) -> list[str]:
     slots = config.get(DIFFERENT_KEYS)
     if not isinstance(slots, list) or len(slots) < 3 or not all(isinstance(s, str) for s in slots):
         return []  # no list to keep up to date
-    process, filaments, printer = [0], list(range(1, len(slots) - 1)), [len(slots) - 1]
+    targets_of = {
+        Section.PROCESS: [0],
+        Section.FILAMENT: list(range(1, len(slots) - 1)),
+        Section.PRINTER: [len(slots) - 1],
+    }
     unclassified: list[str] = []
     for key in keys:
-        targets = process if key in PROCESS_KEYS else filaments if key in FILAMENT_KEYS else printer if key in PRINTER_KEYS else []
+        section = SECTION_OF.get(key)
+        targets = targets_of[section] if section else []
         if not targets:
             unclassified.append(key)
         for i in targets:

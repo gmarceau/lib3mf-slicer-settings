@@ -20,7 +20,8 @@ PROFILE_META = {
     "description", "filament_id", "from", "inherits", "instantiation", "is_custom_defined", "name",
     "renamed_from", "setting_id", "type", "version",
 }
-SECTIONS = {"process": "PROCESS_KEYS", "filament": "FILAMENT_KEYS", "machine": "PRINTER_KEYS"}
+SECTIONS = {"process": "PROCESS", "filament": "FILAMENT", "machine": "PRINTER"}
+"""Profile folder/type name -> name of the matching `Section` member."""
 OUT = local.path(__file__).dirname.dirname / "src" / "lib3mf_slicer_settings" / "sections.py"
 
 
@@ -68,7 +69,7 @@ def counts(found: dict[str, set[str]]) -> dict[str, int]:
 
 
 def render(found: dict[str, set[str]], source: str) -> str:
-    """The text of sections.py for the keys `found` per kind, read from `source`."""
+    """The text of sections.py (one `SECTION_OF` key -> Section table) for the keys `found` per kind, read from `source`."""
     ambiguous = ambiguous_keys(found)
     lines = [
         '"""Which keys of Metadata/project_settings.config are process, filament or printer settings.',
@@ -77,11 +78,15 @@ def render(found: dict[str, set[str]], source: str) -> str:
         f"Keys found in more than one kind of profile are left out: {', '.join(sorted(ambiguous)) or 'none'}.",
         '"""',
         "",
+        "from collections.abc import Mapping",
+        "",
+        "from .section import Section",
+        "",
+        "SECTION_OF: Mapping[str, Section] = {",
     ]
     for section, name in SECTIONS.items():
-        lines.append(f"{name}: frozenset[str] = frozenset({{")
-        lines += [f"    {k!r}," for k in sorted(found[section] - ambiguous)]
-        lines += ["})", ""]
+        lines += [f"    {k!r}: Section.{name}," for k in sorted(found[section] - ambiguous)]
+    lines += ["}", ""]
     return "\n".join(lines)
 
 

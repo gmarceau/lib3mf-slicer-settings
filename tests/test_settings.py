@@ -8,11 +8,23 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings import ThreeMFError, apply_print_settings, read_print_settings
+from lib3mf_slicer_settings.section import Section
 from lib3mf_slicer_settings.settings import RESERVED_KEYS
 from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
 
 SETTINGS = "Metadata/project_settings.config"
 PLACED = "1 0 0 0 1 0 0 0 1 0 0 1"
+TABLE = {
+    **dict.fromkeys(["wall_loops", "skirt_loops", "sparse_infill_density", "layer_height", "outer_wall_speed"], Section.PROCESS),
+    "fan_max_speed": Section.FILAMENT,
+    "retraction_length": Section.PRINTER,
+}
+
+
+@pytest.fixture(autouse=True)
+def fixed_sections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Classifies keys with the small TABLE, so these tests don't depend on the generated sections.py."""
+    monkeypatch.setattr("lib3mf_slicer_settings.settings.SECTION_OF", TABLE)
 
 
 def project(tmp: LocalPath, filaments: int = 1) -> LocalPath:

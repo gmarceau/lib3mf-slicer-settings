@@ -9,6 +9,8 @@ from typing import Any
 
 from plumbum.path.local import LocalPath
 
+from lib3mf_slicer_settings.section import Section
+
 from .conftest import REAL_ROOT
 
 
@@ -68,23 +70,35 @@ def test_ambiguous_keys_are_those_in_more_than_one_kind() -> None:
     assert gen.ambiguous_keys(found) == {"shared"}
 
 
+def run_generated(text: str) -> dict[str, Section]:
+    """Executes the generated sections.py text as a module of the package and returns its SECTION_OF."""
+    scope: dict[str, Any] = {"__package__": "lib3mf_slicer_settings"}
+    exec(text, scope)  # noqa: S102 - the generated module is one assignment
+    table: dict[str, Section] = scope["SECTION_OF"]
+    return table
+
+
 def test_render_leaves_out_ambiguous_keys_and_lists_them(tmp: LocalPath) -> None:
     found = {section: gen.profile_keys(fake_tree(tmp), section) for section in gen.SECTIONS}
     text: str = gen.render(found, "fake profiles")
-    scope: dict[str, Any] = {}
-    exec(text, scope)  # noqa: S102 - the generated module is plain assignments
-    assert scope["PROCESS_KEYS"] == {"layer_height", "speed"}
-    assert scope["FILAMENT_KEYS"] == {"nozzle_temperature", "filament_flow_ratio"}
-    assert scope["PRINTER_KEYS"] == {"nozzle_diameter"}
+    assert run_generated(text) == {
+        "layer_height": Section.PROCESS,
+        "speed": Section.PROCESS,
+        "nozzle_temperature": Section.FILAMENT,
+        "filament_flow_ratio": Section.FILAMENT,
+        "nozzle_diameter": Section.PRINTER,
+    }
     assert "from fake profiles" in text
     assert "left out: shared." in text
 
 
 def test_render_escapes_keys() -> None:
     found = {"process": {'we"ird\\key'}, "filament": set(), "machine": set()}
-    scope: dict[str, Any] = {}
-    exec(gen.render(found, "x"), scope)  # noqa: S102
-    assert scope["PROCESS_KEYS"] == {'we"ird\\key'}
+    assert run_generated(gen.render(found, "x")) == {'we"ird\\key': Section.PROCESS}
+
+
+def test_sections_map_to_section_members_by_profile_type() -> None:
+    assert {kind: Section[name].value for kind, name in gen.SECTIONS.items()} == {kind: kind for kind in gen.SECTIONS}
 
 
 def test_counts_exclude_ambiguous_keys() -> None:
