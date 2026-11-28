@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import difflib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import TypeGuard
 
 import pydash as py_
 
@@ -27,8 +28,11 @@ RESERVED_KEYS = frozenset({DIFFERENT_KEYS, "print_settings_id", "filament_settin
 """Keys that link the project to its presets; `apply_print_settings` refuses to set them."""
 
 Scalar = str | int | float | bool
-SettingValue = Scalar | Sequence[Scalar]
+"""One setting value as the caller may give it (bools and numbers become strings)."""
+SettingValue = Scalar | list[Scalar] | tuple[Scalar, ...]
+"""A setting the caller sets: one value, or a list/tuple of them (one per extruder/filament)."""
 Stored = str | list[str]
+"""A setting as the slicers store it: one string, or one per extruder/filament."""
 
 
 @dataclass(frozen=True)
@@ -48,42 +52,64 @@ def _stored(value: Scalar) -> str:
     return str(value)
 
 
-def _new_value(key: str, old: object, value: SettingValue) -> Stored:
+def _new_value(key: str, old: Stored, value: SettingValue) -> Stored:
     if isinstance(old, list):
         if not old:
             raise ThreeMFError(f"{key}: the project stores an empty list for it, so there is nothing to fill")
-        if isinstance(value, str) or not isinstance(value, Sequence):
+        if not isinstance(value, (list, tuple)):
             return [_stored(value)] * len(old)  # one value for every extruder / filament
         if len(value) != len(old):
             raise ThreeMFError(f"{key}: expected {len(old)} values (one per extruder/filament), got {len(value)}")
         return [_stored(v) for v in value]
-    if not isinstance(value, str) and isinstance(value, Sequence):
+    if isinstance(value, (list, tuple)):
         raise ThreeMFError(f"{key}: takes a single value, got a list")
     return _stored(value)
 
 
-def _load(project: PathLike) -> tuple[Package, str, dict[str, object]]:
-    """The project's package, its settings text and the settings parsed."""
+def _is_stored(value: object) -> TypeGuard[Stored]:
+    return isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+
+
+def _validate(config: Mapping[str, object], project: PathLike) -> dict[str, Stored]:
+    """The settings as the slicers store them: a string, or a list of strings, per key. A value of
+    any other type is a ThreeMFError (the project is not what this library expects)."""
+    bad: list[str] = []
+    stored: dict[str, Stored] = {}
+    for key, value in config.items():
+        if _is_stored(value):
+            stored[key] = value
+        else:
+            bad.append(key)
+    if bad:
+        raise ThreeMFError(
+            f"{project}: {PROJECT_SETTINGS}: non-string value(s): {', '.join(sorted(bad))} "
+            "(expected a string, or a list of strings, per key)"
+        )
+    return stored
+
+
+def _load(project: PathLike) -> tuple[Package, str, dict[str, Stored]]:
+    """The project's package, its settings text (kept for the rewrite) and the settings parsed and
+    validated to Stored."""
     package = read_package(project)
     if PROJECT_SETTINGS not in package.contents:
         raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
     try:
         text = package.contents[PROJECT_SETTINGS].decode("utf-8")
-        config = json.loads(text)
+        parsed: object = json.loads(text)
     except ValueError as e:  # UnicodeDecodeError, JSONDecodeError
         raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not valid UTF-8 JSON ({e})") from e
-    if not isinstance(config, dict):
+    if not isinstance(parsed, dict):
         raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not a JSON object")
-    return package, text, config
+    return package, text, _validate(parsed, project)
 
 
 def read_print_settings(project: PathLike) -> dict[str, Stored]:
     """Every setting of the project, as stored (strings, or lists of strings)."""
-    _, _, config = _load(project)
-    return {k: v for k, v in config.items() if isinstance(v, (str, list))}
+    return _load(project)[2]
 
 
-def _mark_changed(config: dict[str, object], keys: list[str]) -> list[str]:
+def _mark_changed(config: dict[str, Stored], keys: list[str]) -> list[str]:
     """Adds `keys` to the right slot of different_settings_to_system. Returns those it couldn't place."""
     slots = config.get(DIFFERENT_KEYS)
     if not isinstance(slots, list) or len(slots) < 3 or not all(isinstance(s, str) for s in slots):
@@ -104,7 +130,7 @@ def _mark_changed(config: dict[str, object], keys: list[str]) -> list[str]:
     return unclassified
 
 
-def _check_keys(config: Mapping[str, object], keys: Iterable[str]) -> None:
+def _check_keys(config: Mapping[str, Stored], keys: Iterable[str]) -> None:
     """Raises ThreeMFError if a key is reserved (RESERVED_KEYS) or not in `config` (with the
     closest known key as a hint)."""
     keys = list(keys)
@@ -120,7 +146,7 @@ def _check_keys(config: Mapping[str, object], keys: Iterable[str]) -> None:
         raise ThreeMFError(f"unknown setting(s): {', '.join(hints)}")
 
 
-def _update_config(config: dict[str, object], settings: Mapping[str, SettingValue]) -> SettingsReport:
+def _update_config(config: dict[str, Stored], settings: Mapping[str, SettingValue]) -> SettingsReport:
     """Stores `settings` in `config` (in place, keys already checked) and marks the changed keys in
     different_settings_to_system. A bad value shape raises ThreeMFError, possibly after `config`
     was partly updated."""
@@ -129,14 +155,14 @@ def _update_config(config: dict[str, object], settings: Mapping[str, SettingValu
         old = config[key]
         new = _new_value(key, old, value)
         if new != old:
-            changed[key] = (old if isinstance(old, (str, list)) else str(old), new)
+            changed[key] = (old, new)
             config[key] = new
     if not changed:
         return SettingsReport()
     return SettingsReport(changed, _mark_changed(config, list(changed)))
 
 
-def dump_project_settings(config: Mapping[str, object], trailing_newline: bool = True) -> str:
+def dump_project_settings(config: Mapping[str, Stored], trailing_newline: bool = True) -> str:
     """`config` as JSON formatted like Creality Print / Orca write project_settings.config:
     4-space indent, non-ASCII kept, optional trailing newline."""
     return json.dumps(config, indent=4, ensure_ascii=False) + ("\n" if trailing_newline else "")

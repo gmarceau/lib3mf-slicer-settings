@@ -1,14 +1,19 @@
 from __future__ import annotations
 
-import json
 import re
 import zipfile
-from typing import Any
 
 import pytest
 from plumbum.path.local import LocalPath
 
-from lib3mf_slicer_settings import SettingsReport, SettingValue, ThreeMFError, apply_print_settings, read_print_settings
+from lib3mf_slicer_settings import (
+    SettingsReport,
+    SettingValue,
+    Stored,
+    ThreeMFError,
+    apply_print_settings,
+    read_print_settings,
+)
 from lib3mf_slicer_settings.section import Section
 from lib3mf_slicer_settings.settings import RESERVED_KEYS, _check_keys, _update_config, dump_project_settings
 from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
@@ -39,9 +44,8 @@ def entries(path: LocalPath) -> dict[str, bytes]:
         return {n: z.read(n) for n in z.namelist()}
 
 
-def stored(path: LocalPath) -> dict[str, Any]:
-    data: dict[str, Any] = json.loads(entries(path)[SETTINGS])
-    return data
+def stored(path: LocalPath) -> dict[str, Stored]:
+    return read_print_settings(path)
 
 
 def test_sets_scalars_and_lists_and_keeps_everything_else(tmp: LocalPath) -> None:
@@ -66,7 +70,7 @@ def test_sets_scalars_and_lists_and_keeps_everything_else(tmp: LocalPath) -> Non
     assert after[SETTINGS].decode() == settings_json(settings)  # Creality's formatting
 
 
-def config(filaments: int = 1) -> dict[str, object]:
+def config(filaments: int = 1) -> dict[str, Stored]:
     return dict(creality_settings(filaments))
 
 
@@ -109,7 +113,7 @@ def test_reserved_keys_are_an_error(key: str) -> None:
 
 
 def test_empty_list_in_the_project_is_an_error() -> None:
-    settings = {**config(), "extra_list": []}
+    settings: dict[str, Stored] = {**config(), "extra_list": []}
     with pytest.raises(ThreeMFError, match=r"extra_list.*empty list.*nothing to fill"):
         _update_config(settings, {"extra_list": 1})
 
@@ -130,7 +134,7 @@ def test_no_change_reports_nothing() -> None:
 
 
 def test_configs_without_the_preset_list_still_work() -> None:
-    settings: dict[str, object] = {"layer_height": "0.2", "wall_loops": "5"}
+    settings: dict[str, Stored] = {"layer_height": "0.2", "wall_loops": "5"}
     report = _update_config(settings, {"wall_loops": 3})
     assert report.changed == {"wall_loops": ("5", "3")} and report.unclassified == []
     assert settings == {"layer_height": "0.2", "wall_loops": "3"}
@@ -199,6 +203,20 @@ def test_unreadable_settings_are_a_threemf_error(tmp: LocalPath, settings: str |
     before = entries(path)
     for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
         with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {SETTINGS} is {message}"):
+            call(path)
+    assert entries(path) == before
+
+
+@pytest.mark.parametrize(
+    "settings",
+    ['{"wall_loops": 5}', '{"fan_max_speed": [30, 60]}', '{"layer_height": null}', '{"obj": {"a": "b"}}'],
+)
+def test_non_string_values_are_a_threemf_error(tmp: LocalPath, settings: str) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings)
+    before = entries(path)
+    for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
+        with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {SETTINGS}: non-string value\(s\)"):
             call(path)
     assert entries(path) == before
 
