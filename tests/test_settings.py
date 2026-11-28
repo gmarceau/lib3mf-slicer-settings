@@ -205,12 +205,29 @@ def test_no_change_leaves_the_file_untouched(tmp: LocalPath) -> None:
     assert report.changed == {} and path.stat().st_mtime_ns == stamp
 
 
-def test_keeps_a_missing_trailing_newline(tmp: LocalPath) -> None:
+def test_keeps_the_files_own_formatting(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)])  # {"layer_height": "0.2", "wall_loops": "5"}
     report = apply_print_settings(path, {"wall_loops": 3})
     assert report.changed == {"wall_loops": ("5", "3")}
-    assert entries(path)[SETTINGS].decode() == dump_project_settings(stored(path), trailing_newline=False)
+    # compact, and no trailing newline: kept as is, only the changed value's bytes are swapped
+    assert entries(path)[SETTINGS].decode() == '{"layer_height": "0.2", "wall_loops": "3"}'
+
+
+def test_rewrites_only_the_changed_values_not_the_formatting(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    original = (
+        '{\r\n  "layer_height": "0.2",\r\n  "wall_loops": "5",\r\n  "fan_max_speed": ["90"],\r\n'
+        '  "different_settings_to_system": ["", "", ""]\r\n}'
+    )
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
+    report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": [30]})
+    # 2-space indent, CRLF, no trailing newline: everything but the changed values is kept as is
+    assert entries(path)[SETTINGS].decode() == (
+        '{\r\n  "layer_height": "0.2",\r\n  "wall_loops": "3",\r\n  "fan_max_speed": ["30"],\r\n'
+        '  "different_settings_to_system": ["wall_loops", "fan_max_speed", ""]\r\n}'
+    )
+    assert report.changes["fan_max_speed"] == Change(["90"], ["30"], Section.FILAMENT, True)
 
 
 def test_read_print_settings(tmp: LocalPath) -> None:

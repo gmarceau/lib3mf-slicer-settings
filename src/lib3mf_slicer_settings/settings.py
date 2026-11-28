@@ -232,20 +232,71 @@ def dump_project_settings(config: Mapping[str, Stored], trailing_newline: bool =
     return json.dumps(config, indent=4, ensure_ascii=False) + ("\n" if trailing_newline else "")
 
 
+def _value_spans(text: str) -> dict[str, tuple[int, int]]:
+    """The character span of every top-level setting's value in the settings JSON `text`, so a
+    rewrite can swap only those values and keep every other byte. The settings are a flat JSON
+    object of strings and lists of strings (validated on load), so walking object members is
+    enough."""
+    decoder = json.JSONDecoder()
+
+    def skip(i: int) -> int:
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        return i
+
+    spans: dict[str, tuple[int, int]] = {}
+    i = skip(0)
+    if i >= len(text) or text[i] != "{":
+        return spans
+    i = skip(i + 1)
+    while i < len(text) and text[i] != "}":
+        key, i = decoder.raw_decode(text, i)
+        i = skip(i)
+        if not isinstance(key, str) or i >= len(text) or text[i] != ":":
+            return spans
+        i = skip(i + 1)
+        _, end = decoder.raw_decode(text, i)
+        spans[key] = (i, end)
+        i = skip(end)
+        if i < len(text) and text[i] == ",":
+            i = skip(i + 1)
+    return spans
+
+
+def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, Stored]) -> str:
+    """The new settings as text, keeping the original's formatting. When the file is written the
+    way the slicers write it (regenerating the settings as loaded reproduces the file byte for
+    byte), the whole file is regenerated; otherwise only the values that changed are swapped in,
+    so the indent, line endings, ordering and unknown keys of everything else are kept exactly."""
+    trailing = original.endswith("\n")
+    if dump_project_settings(before, trailing_newline=trailing) == original:
+        return dump_project_settings(after, trailing_newline=trailing)
+    spans = _value_spans(original)
+    changed = [key for key, value in after.items() if before.get(key) != value]
+    if any(key not in spans for key in changed):
+        return dump_project_settings(after, trailing_newline=trailing)  # no span to edit: regenerate
+    text = original
+    for key in sorted(changed, key=lambda k: spans[k][0], reverse=True):  # back to front, indices stay
+        start, end = spans[key]
+        text = text[:start] + json.dumps(after[key], ensure_ascii=False) + text[end:]
+    return text
+
+
 def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]) -> SettingsReport:
     """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "sparse_infill_density": "40%",
     "layer_height": 0.2}. Keys are the slicer's own names; they must already be in the project (a
     typo is an error, nothing is written), except the preset links in RESERVED_KEYS, which are
     refused. A single value given for a per-extruder/filament list is
-    used for every entry. Every other entry of the 3MF keeps its exact bytes; the file is not
+    used for every entry. Every other entry of the 3MF keeps its exact bytes, and the settings
+    entry keeps its own formatting when it isn't written the slicers' way; the file is not
     rewritten if nothing changes."""
     package, original, config = _load(project)
+    before = dict(config)  # what the file stores now, for the formatting check (values are only ever replaced, never edited)
     try:
         _check_keys(config, settings)
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
     report = _update_config(config, settings)
     if report.changes:
-        text = dump_project_settings(config, trailing_newline=original.endswith("\n"))
-        write_package(project, package, {PROJECT_SETTINGS: text})
+        write_package(project, package, {PROJECT_SETTINGS: _rewritten(original, before, config)})
     return report
