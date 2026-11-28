@@ -15,7 +15,13 @@ from lib3mf_slicer_settings import (
     read_print_settings,
 )
 from lib3mf_slicer_settings.section import Section
-from lib3mf_slicer_settings.settings import RESERVED_KEYS, _check_keys, _update_config, dump_project_settings
+from lib3mf_slicer_settings.settings import (
+    RESERVED_KEYS,
+    ChangedFromPreset,
+    _check_keys,
+    _update_config,
+    dump_project_settings,
+)
 from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
 
 SETTINGS = "Metadata/project_settings.config"
@@ -84,6 +90,22 @@ def test_marks_changed_keys_in_the_right_preset_slot() -> None:
         "retraction_length",
     ]
     assert settings["fan_max_speed"] == ["50", "50"]
+
+
+def test_changed_from_preset_parse_add_and_to_slots() -> None:
+    preset = ChangedFromPreset.parse(["skirt_loops", "", "", ""])
+    assert preset is not None
+    assert (preset.process, preset.filaments, preset.printer) == ("skirt_loops", ["", ""], "")
+    preset.add("wall_loops", Section.PROCESS)
+    preset.add("wall_loops", Section.PROCESS)  # a slot lists a key once
+    preset.add("fan_max_speed", Section.FILAMENT)
+    preset.add("retraction_length", Section.PRINTER)
+    assert preset.to_slots() == ["skirt_loops;wall_loops", "fan_max_speed", "fan_max_speed", "retraction_length"]
+
+
+@pytest.mark.parametrize("slots", [None, [], ["a", "b"], ["a", "b", 3], "a;b;c"])
+def test_changed_from_preset_parse_rejects_unusable_slots(slots: Stored | None) -> None:
+    assert ChangedFromPreset.parse(slots) is None
 
 
 def test_reports_keys_it_cannot_classify() -> None:

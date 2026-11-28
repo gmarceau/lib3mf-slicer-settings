@@ -109,24 +109,59 @@ def read_print_settings(project: PathLike) -> dict[str, Stored]:
     return _load(project)[2]
 
 
+@dataclass
+class ChangedFromPreset:
+    """The keys the user changed from the selected presets, as the slicer keeps them in
+    different_settings_to_system: one ';'-joined string for the process, one per filament, then
+    one for the printer."""
+
+    process: str
+    filaments: list[str]
+    printer: str
+
+    @classmethod
+    def parse(cls, slots: Stored | None) -> ChangedFromPreset | None:
+        """The changed-from-preset list as the project stores it, or None when the project has
+        none to keep up to date (absent, shorter than process + filaments + printer, or not
+        strings)."""
+        if not isinstance(slots, list) or len(slots) < 3 or not all(isinstance(s, str) for s in slots):
+            return None
+        return cls(slots[0], slots[1:-1], slots[-1])
+
+    def add(self, key: str, section: Section) -> None:
+        """Marks `key` as changed from the preset, in the slot of its section (each slot lists it
+        once, after the keys already there)."""
+        if section is Section.PROCESS:
+            self.process = _joined(self.process, key)
+        elif section is Section.FILAMENT:
+            self.filaments = [_joined(slot, key) for slot in self.filaments]
+        else:
+            self.printer = _joined(self.printer, key)
+
+    def to_slots(self) -> list[str]:
+        """The list to store back in different_settings_to_system."""
+        return [self.process, *self.filaments, self.printer]
+
+
+def _joined(slot: str, key: str) -> str:
+    return ";".join(py_.uniq([k for k in slot.split(";") if k] + [key]))
+
+
 def _mark_changed(config: dict[str, Stored], keys: list[str]) -> list[str]:
-    """Adds `keys` to the right slot of different_settings_to_system. Returns those it couldn't place."""
-    slots = config.get(DIFFERENT_KEYS)
-    if not isinstance(slots, list) or len(slots) < 3 or not all(isinstance(s, str) for s in slots):
-        return []  # no list to keep up to date
-    targets_of = {
-        Section.PROCESS: [0],
-        Section.FILAMENT: list(range(1, len(slots) - 1)),
-        Section.PRINTER: [len(slots) - 1],
-    }
+    """Marks `keys` as changed from the preset in different_settings_to_system, in the slot of
+    their section. Returns those it couldn't place (not in the section table). Does nothing when
+    the project has no preset list to keep up to date."""
+    preset = ChangedFromPreset.parse(config.get(DIFFERENT_KEYS))
+    if preset is None:
+        return []
     unclassified: list[str] = []
     for key in keys:
         section = SECTION_OF.get(key)
-        targets = targets_of[section] if section else []
-        if not targets:
+        if section is None:
             unclassified.append(key)
-        for i in targets:
-            slots[i] = ";".join(py_.uniq([k for k in slots[i].split(";") if k] + [key]))
+        else:
+            preset.add(key, section)
+    config[DIFFERENT_KEYS] = preset.to_slots()
     return unclassified
 
 
