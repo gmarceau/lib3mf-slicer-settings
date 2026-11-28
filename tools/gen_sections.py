@@ -48,7 +48,8 @@ def profile_keys(profiles: LocalPath, section: str) -> set[str]:
 
 
 def app_name(profiles: LocalPath) -> str:
-    """"Creality Print 7.3.0.6157" for <app>.app/Contents/Resources/profiles, else the folder."""
+    """The app name and version, like CrealityPrint 7.3.0.6157, for an <app>.app/Contents/Resources/profiles
+    folder (read from its Info.plist); the profiles folder path itself otherwise."""
     plist = profiles.dirname.dirname / "Info.plist"
     if not plist.exists():
         return str(profiles)

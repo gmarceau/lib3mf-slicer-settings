@@ -5,13 +5,14 @@ Two kinds of 3MF:
   * slicer projects saved by Creality Print / Orca / Bambu Studio / PrusaSlicer, which add print
     settings (Metadata/*.config), plate thumbnails, and their own object layout.
 
-A slicer project is never overwritten. Instead `swap_mesh` replaces only the triangles of its
-object(s) and leaves every other byte alone (settings, placement on the plate, thumbnails).
+A slicer project is edited in place, not rebuilt: `swap_mesh` replaces only the triangles of its
+object(s) — plus the `source_offset_*` records of model_settings.config, set to the new mesh's
+centre — leaving the print settings, the placement on the plate and the thumbnails byte for byte.
 3MF libraries (lib3mf, trimesh) drop the slicer metadata, so this edits the zip with zipfile + re.
 
 Creality/Orca/Bambu store each object's mesh centred on its bounding box, with the placement on
-the plate in separate transforms. The new mesh is centred the same way. If its size changed, it is
-also moved so that its lowest point stays on the same height (on the bed).
+the plate in separate transforms. The new mesh is centred the same way, and moved so that its
+lowest point stays at the same height (on the bed).
 
 Creality/Orca also record the absolute path of every imported file (`source_file` in
 Metadata/model_settings.config). Those paths name local folders and must not be published, so
@@ -330,7 +331,8 @@ class SwapReport:
 
 
 def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> list[Vec]:
-    """New vertices in the old object's coordinates: same centre, and same lowest world Z."""
+    """New vertices in the old object's coordinates: centred like the old ones, and lifted through
+    `world` so their lowest point keeps the old lowest world Z (on the bed)."""
     shift = _sub(old.center(), new.center())
     moved = [_add(v, shift) for v in new.vertices]
     old_min_z = min(world.apply(v)[2] for v in old.vertices)
@@ -402,8 +404,12 @@ def _swapped_entries(package: Package, objects: list[_MeshObject], new: Mesh) ->
 
 
 def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
-    """Replaces the mesh of every object in a slicer project with `new`, keeping everything else
-    (but, if `scrub`, cutting the `source_file` paths to bare file names like `scrub_paths`)."""
+    """Replaces the mesh of every object of the slicer project at `project` with `new`, and writes
+    the file in place: the settings, plate placement and thumbnails are kept, and the
+    `source_offset_*` records of model_settings.config are set to the new mesh's centre. Raises
+    ThreeMFError when the project has no mesh objects, or its objects don't share one bounding-box
+    size (within SAME_SIZE_TOLERANCE), since it couldn't tell which mesh to replace. Unless `scrub`
+    is False, its `source_file` paths are cut to bare file names, like `scrub_paths`."""
     package = read_package(project)
     objects = _find_mesh_objects(package.contents)
     try:
@@ -457,8 +463,9 @@ def private_paths(path: StrPath) -> list[str]:
 
 
 def scrub_paths(path: StrPath) -> int:
-    """Replaces the absolute `source_file` paths of a slicer project by bare file names, keeping
-    every other byte. Returns how many were replaced (0: the file is left untouched)."""
+    """Replaces the `source_file` paths of a slicer project by bare file names (whatever they
+    point to), keeping every other byte. Returns how many were replaced (0: the file is left
+    untouched)."""
     package = read_package(path)
     texts, changed = _scrubbed_entries(package, {})
     if changed:
@@ -467,10 +474,10 @@ def scrub_paths(path: StrPath) -> int:
 
 
 def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
-    """Installs a freshly generated plain 3MF at dst. Slicer projects keep their settings. An
-    existing dst that isn't a zip is a ThreeMFError (never overwritten). Returns the SwapReport
-    of the in-place mesh swap when dst was a slicer project, or None when dst was written as a
-    fresh copy of new_3mf — callers word the outcome themselves."""
+    """Writes the 3MF `new_3mf` to `dst`. When `dst` is an existing slicer project, only its mesh
+    is swapped in place (swap_mesh, settings kept) and its SwapReport is returned; otherwise `dst`
+    is replaced by a fresh copy of `new_3mf` and None is returned. A `dst` that exists but isn't a
+    zip is a ThreeMFError, and is left untouched."""
     if as_path(dst).exists() and _has_slicer_config(read_package(dst)):
         return swap_mesh(dst, read_mesh(new_3mf))
     as_path(new_3mf).copy(as_path(dst), override=True)

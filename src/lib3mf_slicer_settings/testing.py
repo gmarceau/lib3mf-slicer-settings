@@ -24,7 +24,9 @@ MINIMAL_SETTINGS_JSON = '{"layer_height": "0.2", "wall_loops": "5"}'
 
 
 def creality_settings(filaments: int = 1) -> dict[str, Stored]:
-    """A small subset of what Creality Print 7.3 saves in Metadata/project_settings.config."""
+    """A small subset of what Creality Print 7.3 saves in Metadata/project_settings.config, plus
+    one made-up key (`unknown_to_the_profiles`) the section table doesn't know, for the
+    unclassified case."""
     return {
         "different_settings_to_system": ["skirt_loops;sparse_infill_pattern", *[""] * filaments, ""],
         "enable_support": "0",
@@ -95,7 +97,8 @@ def creality_project(
     settings: str | bytes = MINIMAL_SETTINGS_JSON,
 ) -> None:
     """Like a Creality Print / Orca project: each mesh (already centred) in 3D/Objects/, placed by
-    a component in the root model and a build item with `transform`, plus settings files."""
+    a component in the root model and a build item with `transform`, plus settings files
+    (`settings` is the content of Metadata/project_settings.config)."""
     meshes = list(objects)
     resources, items, object_files = "", "", {}
     for i, (mesh, transform) in enumerate(meshes, start=1):

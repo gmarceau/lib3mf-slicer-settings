@@ -16,14 +16,15 @@ or `str`.
 
 - **Swap the mesh** of a slicer project with a new STL or plain 3MF (e.g. a fresh OpenSCAD
   export) and keep everything else. The new mesh is centred the way Creality/Orca/Bambu store it,
-  and stays on the bed if its height changed.
+  and moved so its lowest point stays on the bed.
 - **Scrub local paths.** Slicers record the absolute path of every imported file
   (`source_file`), which can reveal private folder names when you publish a project.
   `scrub_paths` cuts them down to the bare file name. `private_paths` lists any that remain.
 - **Set print settings** (walls, infill, layer height, speeds, fan, ...) in a project, and read
   them back. Only the changed values change in the file; the slicer shows them as changed from
   the selected presets.
-- **Read meshes** from binary/ASCII STL and plain 3MF files.
+- **Read meshes** from binary/ASCII STL files and 3MF files — plain ones (e.g. OpenSCAD exports)
+  and slicer projects whose objects all share one mesh.
 - **Test helpers** (`lib3mf_slicer_settings.testing`): build small fake slicer projects, plain
   3MFs, box meshes and STLs for your own tests.
 
@@ -48,8 +49,11 @@ from lib3mf_slicer_settings import (
 report = swap_mesh("hanger_print.3mf", read_mesh("hanger.stl"))
 print(report.objects, report.new_size, report.dropped_paint)
 
-# Or: overwrite a plain 3MF, but only swap the mesh if the destination is a slicer project.
-print(put_3mf("build/hanger.3mf", "hanger_print.3mf"))
+# Or: install a freshly generated 3MF at a path. A slicer project there keeps its settings, only
+# its mesh is swapped; anything else is written as a fresh copy of the file (the report is None
+# then).
+if (report := put_3mf("build/hanger.3mf", "hanger_print.3mf")) is not None:
+    print(report.objects, report.new_size, report.dropped_paint)
 
 # Before publishing a project:
 scrub_paths("hanger_print.3mf")        # -> how many source paths were cut down
@@ -85,8 +89,8 @@ print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
 
 ### Mesh swap
 
-`swap_mesh` refuses projects holding several objects of different shapes, because it can't tell
-which one to replace. It replaces every copy when they are all the same shape. Per-triangle
+`swap_mesh` refuses projects holding several objects of different bounding-box sizes, because it
+can't tell which one to replace. It replaces every copy when they are all the same size. Per-triangle
 painting (supports, seams, colours) can't survive a new mesh; `SwapReport.dropped_paint` tells
 you when it was dropped.
 
