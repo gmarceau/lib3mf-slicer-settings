@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from plumbum.path.local import LocalPath
 
+from lib3mf_slicer_settings.common import ThreeMFError
 from lib3mf_slicer_settings.testing import MINIMAL_SETTINGS_JSON, binary_stl, box, creality_project, plain_3mf
 from lib3mf_slicer_settings.threemf import (
     Affine,
     Mesh,
-    ThreeMFError,
     Vec,
     fit_mesh,
     is_slicer_project,

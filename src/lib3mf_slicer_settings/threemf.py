@@ -30,10 +30,7 @@ from typing import NamedTuple
 import pydash as py_
 
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, SLICER_CONFIGS, Package, read_package, write_package
-from .common import StrPath as StrPath
-from .common import ThreeMFError as ThreeMFError
-from .common import as_path as as_path
-from .common import format_number
+from .common import StrPath, ThreeMFError, as_path, format_number
 
 Vec = tuple[float, float, float]
 Tri = tuple[int, int, int]

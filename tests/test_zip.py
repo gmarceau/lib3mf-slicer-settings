@@ -7,7 +7,7 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings._zip import Package, read_package, write_package
-from lib3mf_slicer_settings.threemf import ThreeMFError
+from lib3mf_slicer_settings.common import ThreeMFError
 
 
 def _plain_zip(path: LocalPath, comment: bytes = b"") -> Package:
