@@ -8,6 +8,7 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings import ThreeMFError, apply_print_settings, read_print_settings
+from lib3mf_slicer_settings.settings import RESERVED_KEYS
 from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
 
 SETTINGS = "Metadata/project_settings.config"
@@ -83,8 +84,26 @@ def test_unknown_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> Non
     before = entries(path)
     with pytest.raises(ThreeMFError, match=r"wall_loop \(did you mean wall_loops\?\)"):
         apply_print_settings(path, {"layer_height": 0.2, "wall_loop": 5})
-    with pytest.raises(ThreeMFError, match="unknown setting"):
-        apply_print_settings(path, {"different_settings_to_system": ["", "", ""]})
+    assert entries(path) == before
+
+
+@pytest.mark.parametrize("key", sorted(RESERVED_KEYS))
+def test_reserved_keys_are_an_error_and_nothing_is_written(tmp: LocalPath, key: str) -> None:
+    path = project(tmp)
+    before = entries(path)
+    with pytest.raises(ThreeMFError, match=rf"reserved setting\(s\).*: {key}\b"):
+        apply_print_settings(path, {"wall_loops": 5, key: "x"})
+    assert entries(path) == before
+
+
+def test_empty_list_in_the_project_is_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    settings = creality_settings()
+    settings["extra_list"] = []
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings_json(settings))
+    before = entries(path)
+    with pytest.raises(ThreeMFError, match=r"extra_list.*empty list.*nothing to fill"):
+        apply_print_settings(path, {"wall_loops": 5, "extra_list": 1})
     assert entries(path) == before
 
 

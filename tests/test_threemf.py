@@ -14,6 +14,7 @@ from lib3mf_slicer_settings.threemf import (
     ThreeMFError,
     Vec,
     _find_mesh_objects,
+    _rewrite_zip,
     fit_mesh,
     is_slicer_project,
     private_paths,
@@ -77,6 +78,24 @@ def test_read_ascii_stl(tmp: LocalPath) -> None:
     )
     mesh = read_mesh(tmp / "a.stl")
     assert mesh.triangles == [(0, 1, 2)] and mesh.size() == (1, 1, 0)
+
+
+@pytest.mark.parametrize("header", [b"\0" * 80, b"solid made by a CAD tool".ljust(80, b" ")])
+def test_read_binary_stl_with_trailing_padding(tmp: LocalPath, header: bytes) -> None:
+    binary_stl(tmp / "b.stl", box((0, 0, 0), (1, 2, 3)))
+    data = bytearray(Path(tmp / "b.stl").read_bytes())
+    data[:80] = header
+    (tmp / "exact.stl").write(bytes(data), mode="wb")
+    (tmp / "padded.stl").write(bytes(data) + b"\0" * 7, mode="wb")
+    assert len(read_mesh(tmp / "exact.stl").triangles) == 12  # exact length: binary even if it says "solid"
+    if not header.startswith(b"solid"):
+        assert read_mesh(tmp / "padded.stl").size() == (1, 2, 3)
+
+
+def test_read_stl_without_triangles_is_an_error(tmp: LocalPath) -> None:
+    (tmp / "junk.stl").write(b"not an stl at all", mode="wb")
+    with pytest.raises(ThreeMFError, match="no triangles"):
+        read_mesh(tmp / "junk.stl")
 
 
 def test_read_plain_3mf(tmp: LocalPath) -> None:
@@ -206,6 +225,43 @@ def read_mesh_from_project(project: LocalPath) -> Mesh:
     with zipfile.ZipFile(str(project)) as z:
         (obj,) = _find_mesh_objects(z)
     return obj.mesh
+
+
+# ---------------------------------------------------------------- zip rewrite
+
+
+def _plain_zip(path: LocalPath, comment: bytes = b"") -> tuple[list[zipfile.ZipInfo], dict[str, bytes]]:
+    with zipfile.ZipFile(str(path), "w") as z:
+        z.writestr("a.txt", b"a")
+        z.writestr("b.txt", b"b")
+        z.comment = comment
+    with zipfile.ZipFile(str(path)) as z:
+        return z.infolist(), {i.filename: z.read(i.filename) for i in z.infolist()}
+
+
+def test_rewrite_zip_keeps_comment_and_mode_and_leaves_no_temp_file(tmp: LocalPath) -> None:
+    path = tmp / "p.3mf"
+    infos, contents = _plain_zip(path, b"made by hand")
+    path.chmod(0o640)
+    (tmp / "p.3mf.tmp").write(b"unrelated", mode="wb")  # the old fixed temp name must not be touched
+
+    _rewrite_zip(path, infos, contents, {"a.txt": "new"})
+
+    with zipfile.ZipFile(str(path)) as z:
+        assert z.comment == b"made by hand" and z.read("a.txt") == b"new" and z.read("b.txt") == b"b"
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert sorted(p.name for p in tmp.list()) == ["p.3mf", "p.3mf.tmp"]
+    assert (tmp / "p.3mf.tmp").read(mode="rb") == b"unrelated"
+
+
+def test_rewrite_zip_failure_leaves_the_original_and_no_temp_file(tmp: LocalPath) -> None:
+    path = tmp / "p.3mf"
+    infos, _ = _plain_zip(path)
+    before = path.read(mode="rb")
+    with pytest.raises(KeyError):
+        _rewrite_zip(path, infos, {"a.txt": b"a"}, {})  # "b.txt" has no content
+    assert path.read(mode="rb") == before
+    assert [p.name for p in tmp.list()] == ["p.3mf"]
 
 
 # ---------------------------------------------------------------- private paths

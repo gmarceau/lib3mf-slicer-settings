@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import struct
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
@@ -119,7 +121,9 @@ def read_stl(path: PathLike) -> Mesh:
         return index[v]
 
     count = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else -1
-    if count >= 0 and len(data) == 84 + 50 * count:  # binary
+    size = 84 + 50 * count
+    # Binary: the exact size, or bigger (trailing padding) unless it starts like an ASCII file.
+    if count >= 0 and (len(data) == size or (len(data) > size and not data.startswith(b"solid"))):
         for i in range(count):
             f = struct.unpack_from("<12f", data, 84 + 50 * i)  # normal, then 3 vertices
             a: Vec = (f[3], f[4], f[5])
@@ -131,6 +135,8 @@ def read_stl(path: PathLike) -> Mesh:
         pts = [(float(x), float(y), float(z)) for x, y, z in coords]
         for i in range(0, len(pts) - 2, 3):
             triangles.append((vid(pts[i]), vid(pts[i + 1]), vid(pts[i + 2])))
+    if not triangles:
+        raise ThreeMFError(f"{path}: no triangles found (not a valid binary or ASCII STL)")
     return Mesh(vertices, triangles)
 
 
@@ -360,13 +366,25 @@ def swap_mesh(project: PathLike, new: Mesh) -> SwapReport:
 
 
 def _rewrite_zip(path: PathLike, infos: list[zipfile.ZipInfo], contents: dict[str, bytes], texts: dict[str, str]) -> None:
-    """Writes the zip back with the same entries in the same order, replacing those in `texts`."""
-    tmp = local.path(os.fspath(path) + ".tmp")
-    with zipfile.ZipFile(tmp, "w") as out:
-        for info in infos:
-            data = texts[info.filename].encode("utf-8") if info.filename in texts else contents[info.filename]
-            out.writestr(info, data)
-    tmp.move(as_path(path))
+    """Writes the zip back with the same entries in the same order, replacing those in `texts`.
+    Keeps the zip comment and file mode; goes through a unique temp file next to `path`, removed on error."""
+    dest = as_path(path)
+    with zipfile.ZipFile(dest) as old:
+        comment = old.comment
+    fd, name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".tmp", dir=dest.dirname)
+    os.close(fd)
+    tmp = local.path(name)
+    try:
+        with zipfile.ZipFile(tmp, "w") as out:
+            out.comment = comment
+            for info in infos:
+                data = texts[info.filename].encode("utf-8") if info.filename in texts else contents[info.filename]
+                out.writestr(info, data)
+        tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
+        tmp.move(dest)
+    finally:
+        if tmp.exists():
+            tmp.delete()
 
 
 # ---------------------------------------------------------------- private paths

@@ -23,6 +23,8 @@ from .threemf import PathLike, ThreeMFError, _fmt, _rewrite_zip
 
 PROJECT_SETTINGS = "Metadata/project_settings.config"
 DIFFERENT_KEYS = "different_settings_to_system"
+RESERVED_KEYS = frozenset({DIFFERENT_KEYS, "print_settings_id", "filament_settings_id", "printer_settings_id"})
+"""Keys that link the project to its presets; `apply_print_settings` refuses to set them."""
 
 Scalar = str | int | float | bool
 SettingValue = Scalar | Sequence[Scalar]
@@ -48,6 +50,8 @@ def _stored(value: Scalar) -> str:
 
 def _new_value(key: str, old: object, value: SettingValue) -> Stored:
     if isinstance(old, list):
+        if not old:
+            raise ThreeMFError(f"{key}: the project stores an empty list for it, so there is nothing to fill")
         if isinstance(value, str) or not isinstance(value, Sequence):
             return [_stored(value)] * len(old)  # one value for every extruder / filament
         if len(value) != len(old):
@@ -95,11 +99,17 @@ def _mark_changed(config: dict[str, object], keys: list[str]) -> list[str]:
 def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]) -> SettingsReport:
     """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "sparse_infill_density": "40%",
     "layer_height": 0.2}. Keys are the slicer's own names; they must already be in the project (a
-    typo is an error, nothing is written). A single value given for a per-extruder/filament list is
+    typo is an error, nothing is written), except the preset links in RESERVED_KEYS, which are
+    refused. A single value given for a per-extruder/filament list is
     used for every entry. Every other entry of the 3MF keeps its exact bytes; the file is not
     rewritten if nothing changes."""
     infos, contents, config = _load(project)
-    unknown = [k for k in settings if k not in config or k == DIFFERENT_KEYS]
+    reserved = [k for k in settings if k in RESERVED_KEYS]
+    if reserved:
+        raise ThreeMFError(
+            f"{project}: reserved setting(s), they link the project to its presets: {', '.join(reserved)}"
+        )
+    unknown = [k for k in settings if k not in config]
     if unknown:
         hints = []
         for key in unknown:
