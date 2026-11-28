@@ -24,12 +24,13 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from typing import NamedTuple
 
 import pydash as py_
 
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, SLICER_CONFIGS, Package, read_package, write_package
-from .common import PathLike as PathLike
+from .common import StrPath as StrPath
 from .common import ThreeMFError as ThreeMFError
 from .common import as_path as as_path
 from .common import format_number
@@ -81,7 +82,7 @@ def _scale(a: Vec, k: float) -> Vec:
     return (a[0] * k, a[1] * k, a[2] * k)
 
 
-def read_mesh(path: PathLike) -> Mesh:
+def read_mesh(path: StrPath) -> Mesh:
     """Reads the single mesh of an STL or a 3MF: a plain one (e.g. written by OpenSCAD), or a slicer
     project whose objects all have that same mesh (copies), in its local coordinates."""
     suffix = as_path(path).suffix.lower()
@@ -95,7 +96,7 @@ def read_mesh(path: PathLike) -> Mesh:
     raise ThreeMFError(f"{path}: not an .stl or .3mf")
 
 
-def read_stl(path: PathLike) -> Mesh:
+def read_stl(path: StrPath) -> Mesh:
     raw = as_path(path).read(mode="rb")
     data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
     index: dict[Vec, int] = {}
@@ -202,9 +203,17 @@ def _root_model_name(contents: Mapping[str, bytes]) -> str:
     return DEFAULT_ROOT_MODEL
 
 
-def _mesh_objects(model_xml: bytes) -> list[tuple[str, Mesh, bool]]:
-    """(object id, mesh, has per-triangle paint data) for every object of a model file with a mesh."""
-    found: list[tuple[str, Mesh, bool]] = []
+class _ParsedObject(NamedTuple):
+    """An object of a model file that has a mesh: its id, its mesh, and whether its triangles carry paint data."""
+
+    id: str
+    mesh: Mesh
+    painted: bool
+
+
+def _mesh_objects(model_xml: bytes) -> list[_ParsedObject]:
+    """Every object of a model file that has a mesh."""
+    found: list[_ParsedObject] = []
     for obj in ET.fromstring(model_xml).iter(_q("object")):
         mesh = obj.find(_q("mesh"))
         if mesh is None:
@@ -216,46 +225,61 @@ def _mesh_objects(model_xml: bytes) -> list[tuple[str, Mesh, bool]]:
         tris = list(mesh.iter(_q("triangle")))
         triangles: list[Tri] = [(int(t.get("v1", 0)), int(t.get("v2", 0)), int(t.get("v3", 0))) for t in tris]
         painted = any(set(t.attrib) - {"v1", "v2", "v3"} for t in tris)
-        found.append((obj.get("id", ""), Mesh(vertices, triangles), painted))
+        found.append(_ParsedObject(obj.get("id", ""), Mesh(vertices, triangles), painted))
     return found
 
 
-@dataclass
+class _ChildKey(NamedTuple):
+    """An object a component of the root model references: the model file its mesh is in, and its object id there."""
+
+    file: str
+    id: str
+
+
+class _Parent(NamedTuple):
+    """The parent object that places a child with a component, and the component's transform."""
+
+    id: str
+    transform: Affine
+
+
+@dataclass(frozen=True)
 class _MeshObject:
     file: str
     id: str
     mesh: Mesh
     painted: bool
-    world: Affine = field(default_factory=Affine)
+    world: Affine
 
 
 def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
     root_name = _root_model_name(contents)
     root = ET.fromstring(contents[root_name])
     items = {i.get("objectid", ""): Affine.parse(i.get("transform")) for i in root.iter(_q("item"))}
-    # (file, child object id) -> (parent object id, component transform)
-    parents: dict[tuple[str, str], tuple[str, Affine]] = {}
+    parents: dict[_ChildKey, _Parent] = {}
     for obj in root.iter(_q("object")):
         for comp in obj.iter(_q("component")):
             path = comp.get(_q("path", PROD_NS), "/" + root_name).lstrip("/")
-            parents[(path, comp.get("objectid", ""))] = (obj.get("id", ""), Affine.parse(comp.get("transform")))
+            parents[_ChildKey(path, comp.get("objectid", ""))] = _Parent(
+                obj.get("id", ""), Affine.parse(comp.get("transform"))
+            )
 
-    model_files = sorted({root_name, *(f for f, _ in parents)})
+    model_files = sorted({root_name, *(child.file for child in parents)})
     objects: list[_MeshObject] = []
     for name in model_files:
-        for oid, mesh, painted in _mesh_objects(contents[name]):
+        for parsed in _mesh_objects(contents[name]):
             world = Affine()
-            key = (name, oid)
+            key = _ChildKey(name, parsed.id)
             if key in parents:
-                parent_id, comp_t = parents[key]
-                world = comp_t.then(items.get(parent_id, Affine()))
-            elif name == root_name and oid in items:
-                world = items[oid]
-            objects.append(_MeshObject(name, oid, mesh, painted, world))
+                parent = parents[key]
+                world = parent.transform.then(items.get(parent.id, Affine()))
+            elif name == root_name and parsed.id in items:
+                world = items[parsed.id]
+            objects.append(_MeshObject(name, parsed.id, parsed.mesh, parsed.painted, world))
     return objects
 
 
-def read_project_objects(path: PathLike) -> list[_MeshObject]:
+def read_project_objects(path: StrPath) -> list[_MeshObject]:
     """The mesh objects of the 3MF at `path` (a plain one or a slicer project), following the
     components to the model files they reference: each with its mesh in local coordinates, and
     the transform that places it on the plate."""
@@ -266,7 +290,7 @@ def _has_slicer_config(package: Package) -> bool:
     return any(c in package.contents for c in SLICER_CONFIGS)
 
 
-def is_slicer_project(path: PathLike) -> bool:
+def is_slicer_project(path: StrPath) -> bool:
     """Whether `path` is a 3MF saved by a slicer (False if it is missing or not a zip)."""
     if not as_path(path).exists():
         return False
@@ -359,7 +383,7 @@ def _swapped_entries(package: Package, objects: list[_MeshObject], new: Mesh) ->
     return texts
 
 
-def swap_mesh(project: PathLike, new: Mesh, *, scrub: bool = True) -> SwapReport:
+def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     """Replaces the mesh of every object in a slicer project with `new`, keeping everything else
     (but, if `scrub`, cutting the `source_file` paths to bare file names like `scrub_paths`)."""
     package = read_package(project)
@@ -401,7 +425,7 @@ def _scrubbed_entries(package: Package, texts: Mapping[str, str]) -> tuple[dict[
     return ({**texts, MODEL_SETTINGS: scrubbed} if changed else dict(texts)), changed
 
 
-def private_paths(path: PathLike) -> list[str]:
+def private_paths(path: StrPath) -> list[str]:
     """The absolute local paths found in the text entries of a 3MF, as "entry: path".
     Entries that are not UTF-8 text (thumbnails, pictures, ...) are skipped."""
     found: list[str] = []
@@ -414,7 +438,7 @@ def private_paths(path: PathLike) -> list[str]:
     return found
 
 
-def scrub_paths(path: PathLike) -> int:
+def scrub_paths(path: StrPath) -> int:
     """Replaces the absolute `source_file` paths of a slicer project by bare file names, keeping
     every other byte. Returns how many were replaced (0: the file is left untouched)."""
     package = read_package(path)
@@ -424,7 +448,7 @@ def scrub_paths(path: PathLike) -> int:
     return changed
 
 
-def put_3mf(new_3mf: PathLike, dst: PathLike) -> SwapReport | None:
+def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
     """Installs a freshly generated plain 3MF at dst. Slicer projects keep their settings. An
     existing dst that isn't a zip is a ThreeMFError (never overwritten). Returns the SwapReport
     of the in-place mesh swap when dst was a slicer project, or None when dst was written as a

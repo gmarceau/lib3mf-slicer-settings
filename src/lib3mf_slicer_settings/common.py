@@ -7,14 +7,14 @@ import os
 from plumbum import local
 from plumbum.path.local import LocalPath
 
-PathLike = str | os.PathLike[str]  # plumbum LocalPath, pathlib.Path or str
+StrPath = str | os.PathLike[str]  # plumbum LocalPath, pathlib.Path or str
 
 
 class ThreeMFError(Exception):
     pass
 
 
-def as_path(path: PathLike) -> LocalPath:
+def as_path(path: StrPath) -> LocalPath:
     return local.path(os.fspath(path))
 
 

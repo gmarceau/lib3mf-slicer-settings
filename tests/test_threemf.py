@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from plumbum.path.local import LocalPath
 
-from lib3mf_slicer_settings.testing import PROJECT_SETTINGS, binary_stl, box, creality_project, plain_3mf
+from lib3mf_slicer_settings.testing import MINIMAL_SETTINGS_JSON, binary_stl, box, creality_project, plain_3mf
 from lib3mf_slicer_settings.threemf import (
     Affine,
     Mesh,
@@ -180,7 +180,7 @@ def test_swap_mesh_keeps_everything_but_the_mesh(tmp: LocalPath) -> None:
     assert list(after) == list(before)  # same entries, same order
     for name in ("Metadata/project_settings.config", "Metadata/plate_1.png", "3D/3dmodel.model", "_rels/.rels"):
         assert after[name] == before[name], name
-    assert after["Metadata/project_settings.config"] == PROJECT_SETTINGS.encode()
+    assert after["Metadata/project_settings.config"] == MINIMAL_SETTINGS_JSON.encode()
     settings = after["Metadata/model_settings.config"].decode()
     assert 'key="source_offset_z" value="30"' in settings
     assert 'key="source_offset_x" value="-33"' in settings

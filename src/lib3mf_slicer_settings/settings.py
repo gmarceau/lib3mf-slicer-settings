@@ -19,7 +19,7 @@ from typing import TypeGuard
 import pydash as py_
 
 from ._zip import PROJECT_SETTINGS, Package, read_package, write_package
-from .common import PathLike, ThreeMFError, format_number
+from .common import StrPath, ThreeMFError, format_number
 from .section import Section
 from .sections import SECTION_OF
 
@@ -95,7 +95,7 @@ def _is_stored(value: object) -> TypeGuard[Stored]:
     return isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
 
 
-def _validate(config: Mapping[str, object], project: PathLike) -> dict[str, Stored]:
+def _validate(config: Mapping[str, object], project: StrPath) -> dict[str, Stored]:
     """The settings as the slicers store them: a string, or a list of strings, per key. A value of
     any other type is a ThreeMFError (the project is not what this library expects)."""
     bad: list[str] = []
@@ -113,7 +113,7 @@ def _validate(config: Mapping[str, object], project: PathLike) -> dict[str, Stor
     return stored
 
 
-def _load(project: PathLike) -> tuple[Package, str, dict[str, Stored]]:
+def _load(project: StrPath) -> tuple[Package, str, dict[str, Stored]]:
     """The project's package, its settings text (kept for the rewrite) and the settings parsed and
     validated to Stored."""
     package = read_package(project)
@@ -129,7 +129,7 @@ def _load(project: PathLike) -> tuple[Package, str, dict[str, Stored]]:
     return package, text, _validate(parsed, project)
 
 
-def read_print_settings(project: PathLike) -> dict[str, Stored]:
+def read_print_settings(project: StrPath) -> dict[str, Stored]:
     """Every setting of the project, as stored (strings, or lists of strings)."""
     return _load(project)[2]
 
@@ -282,7 +282,7 @@ def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, 
     return text
 
 
-def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]) -> SettingsReport:
+def apply_print_settings(project: StrPath, settings: Mapping[str, SettingValue]) -> SettingsReport:
     """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "sparse_infill_density": "40%",
     "layer_height": 0.2}. Keys are the slicer's own names; they must already be in the project (a
     typo is an error, nothing is written), except the preset links in RESERVED_KEYS, which are

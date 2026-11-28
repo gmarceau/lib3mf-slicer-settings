@@ -6,8 +6,9 @@ from __future__ import annotations
 import struct
 import zipfile
 from collections.abc import Iterable
-from .settings import dump_project_settings
-from .threemf import Mesh, PathLike, Tri, Vec, as_path
+from .common import StrPath, as_path
+from .settings import Stored, dump_project_settings
+from .threemf import Mesh, Tri, Vec
 
 MODEL_HEAD = (
     '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" '
@@ -19,10 +20,10 @@ RELS = (
     '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
     "</Relationships>"
 )
-PROJECT_SETTINGS = '{"layer_height": "0.2", "wall_loops": "5"}'
+MINIMAL_SETTINGS_JSON = '{"layer_height": "0.2", "wall_loops": "5"}'
 
 
-def creality_settings(filaments: int = 1) -> dict[str, str | list[str]]:
+def creality_settings(filaments: int = 1) -> dict[str, Stored]:
     """A small subset of what Creality Print 7.3 saves in Metadata/project_settings.config."""
     return {
         "different_settings_to_system": ["skirt_loops;sparse_infill_pattern", *[""] * filaments, ""],
@@ -44,7 +45,7 @@ def creality_settings(filaments: int = 1) -> dict[str, str | list[str]]:
     }
 
 
-def settings_json(settings: dict[str, str | list[str]]) -> str:
+def settings_json(settings: dict[str, Stored]) -> str:
     """Formatted like Creality Print / Orca write it: 4-space indent, trailing newline."""
     return dump_project_settings(settings)
 
@@ -70,25 +71,25 @@ def mesh_xml(mesh: Mesh, object_id: str = "1", paint: bool = False) -> str:
     )
 
 
-def write_zip(path: PathLike, entries: dict[str, str | bytes]) -> None:
+def write_zip(path: StrPath, entries: dict[str, str | bytes]) -> None:
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in entries.items():
             z.writestr(name, data)
 
 
-def plain_3mf(path: PathLike, mesh: Mesh) -> None:
+def plain_3mf(path: StrPath, mesh: Mesh) -> None:
     """Like OpenSCAD's output: one mesh object in the root model, no settings."""
     model = MODEL_HEAD + mesh_xml(mesh) + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n'
     write_zip(path, {"_rels/.rels": RELS, "3D/3dmodel.model": model})
 
 
 def creality_project(
-    path: PathLike,
+    path: StrPath,
     objects: Iterable[tuple[Mesh, str]],
     source_offset: Vec = (0.0, 0.0, 0.0),
     paint: bool = False,
     source_file: str | None = None,
-    settings: str | bytes = PROJECT_SETTINGS,
+    settings: str | bytes = MINIMAL_SETTINGS_JSON,
 ) -> None:
     """Like a Creality Print / Orca project: each mesh (already centred) in 3D/Objects/, placed by
     a component in the root model and a build item with `transform`, plus settings files."""
@@ -125,7 +126,7 @@ def creality_project(
     )
 
 
-def binary_stl(path: PathLike, mesh: Mesh) -> None:
+def binary_stl(path: StrPath, mesh: Mesh) -> None:
     data = bytearray(b"\0" * 80) + struct.pack("<I", len(mesh.triangles))
     for a, b, c in mesh.triangles:
         data += struct.pack("<12fH", 0, 0, 0, *mesh.vertices[a], *mesh.vertices[b], *mesh.vertices[c], 0)

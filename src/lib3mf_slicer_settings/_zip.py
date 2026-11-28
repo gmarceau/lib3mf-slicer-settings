@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from plumbum import local
 
-from .common import PathLike, ThreeMFError, as_path
+from .common import StrPath, ThreeMFError, as_path
 
 PROJECT_SETTINGS = "Metadata/project_settings.config"
 MODEL_SETTINGS = "Metadata/model_settings.config"
@@ -34,7 +34,7 @@ class Package:
         return None if data is None else data.decode("utf-8")
 
 
-def read_package(path: PathLike) -> Package:
+def read_package(path: StrPath) -> Package:
     """Every entry of the zip at `path`. A file that isn't a valid zip is a ThreeMFError."""
     try:
         with zipfile.ZipFile(path) as z:
@@ -44,7 +44,7 @@ def read_package(path: PathLike) -> Package:
         raise ThreeMFError(f"{path}: not a zip / 3MF file, or corrupt ({e})") from e
 
 
-def write_package(path: PathLike, package: Package, replace: Mapping[str, str]) -> None:
+def write_package(path: StrPath, package: Package, replace: Mapping[str, str]) -> None:
     """Writes `package` to `path` (which must exist), with the same entries in the same order,
     the text of those in `replace` swapped in. Keeps the zip comment and the file mode of `path`;
     goes through a unique temp file next to it, removed on error."""
