@@ -1,0 +1,124 @@
+"""Read and change the print settings stored in a slicer project (Creality Print, OrcaSlicer,
+Bambu Studio).
+
+The settings are one flat JSON object in Metadata/project_settings.config, every value a string
+("5", "40%", "0.2") or a list of strings (one per extruder or filament). The slicer also lists the
+keys the user changed from the selected presets in `different_settings_to_system`: one ';'-joined
+string for the process, one per filament, then one for the printer. `apply_print_settings` adds the
+keys it changes there, so the slicer shows them as changed from the preset.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import zipfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+import pydash as py_
+
+from .sections import FILAMENT_KEYS, PRINTER_KEYS, PROCESS_KEYS
+from .threemf import PathLike, ThreeMFError, _fmt, _rewrite_zip
+
+PROJECT_SETTINGS = "Metadata/project_settings.config"
+DIFFERENT_KEYS = "different_settings_to_system"
+
+Scalar = str | int | float | bool
+SettingValue = Scalar | Sequence[Scalar]
+Stored = str | list[str]
+
+
+@dataclass(frozen=True)
+class SettingsReport:
+    changed: dict[str, tuple[Stored, Stored]] = field(default_factory=dict)
+    """key -> (old value, new value), as stored in the file."""
+    unclassified: list[str] = field(default_factory=list)
+    """Changed keys not known as process, filament or printer settings, so not marked as changed
+    from the preset (the slicer may show them as unchanged)."""
+
+
+def _stored(value: Scalar) -> str:
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, float):
+        return _fmt(value)
+    return str(value)
+
+
+def _new_value(key: str, old: object, value: SettingValue) -> Stored:
+    if isinstance(old, list):
+        if isinstance(value, str) or not isinstance(value, Sequence):
+            return [_stored(value)] * len(old)  # one value for every extruder / filament
+        if len(value) != len(old):
+            raise ThreeMFError(f"{key}: expected {len(old)} values (one per extruder/filament), got {len(value)}")
+        return [_stored(v) for v in value]
+    if not isinstance(value, str) and isinstance(value, Sequence):
+        raise ThreeMFError(f"{key}: takes a single value, got a list")
+    return _stored(value)
+
+
+def _load(project: PathLike) -> tuple[list[zipfile.ZipInfo], dict[str, bytes], dict[str, object]]:
+    with zipfile.ZipFile(project) as z:
+        infos = z.infolist()
+        contents = {i.filename: z.read(i.filename) for i in infos}
+    if PROJECT_SETTINGS not in contents:
+        raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
+    config = json.loads(contents[PROJECT_SETTINGS].decode("utf-8"))
+    if not isinstance(config, dict):
+        raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not a JSON object")
+    return infos, contents, config
+
+
+def read_print_settings(project: PathLike) -> dict[str, Stored]:
+    """Every setting of the project, as stored (strings, or lists of strings)."""
+    _, _, config = _load(project)
+    return {k: v for k, v in config.items() if isinstance(v, (str, list))}
+
+
+def _mark_changed(config: dict[str, object], keys: list[str]) -> list[str]:
+    """Adds `keys` to the right slot of different_settings_to_system. Returns those it couldn't place."""
+    slots = config.get(DIFFERENT_KEYS)
+    if not isinstance(slots, list) or len(slots) < 3 or not all(isinstance(s, str) for s in slots):
+        return []  # no list to keep up to date
+    process, filaments, printer = [0], list(range(1, len(slots) - 1)), [len(slots) - 1]
+    unclassified: list[str] = []
+    for key in keys:
+        targets = process if key in PROCESS_KEYS else filaments if key in FILAMENT_KEYS else printer if key in PRINTER_KEYS else []
+        if not targets:
+            unclassified.append(key)
+        for i in targets:
+            slots[i] = ";".join(py_.uniq([k for k in slots[i].split(";") if k] + [key]))
+    return unclassified
+
+
+def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]) -> SettingsReport:
+    """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "sparse_infill_density": "40%",
+    "layer_height": 0.2}. Keys are the slicer's own names; they must already be in the project (a
+    typo is an error, nothing is written). A single value given for a per-extruder/filament list is
+    used for every entry. Every other entry of the 3MF keeps its exact bytes; the file is not
+    rewritten if nothing changes."""
+    infos, contents, config = _load(project)
+    unknown = [k for k in settings if k not in config or k == DIFFERENT_KEYS]
+    if unknown:
+        hints = []
+        for key in unknown:
+            close = difflib.get_close_matches(key, list(config), n=1)
+            hints.append(f"{key} (did you mean {close[0]}?)" if close else key)
+        raise ThreeMFError(f"{project}: unknown setting(s): {', '.join(hints)}")
+
+    changed: dict[str, tuple[Stored, Stored]] = {}
+    for key, value in settings.items():
+        old = config[key]
+        new = _new_value(key, old, value)
+        if new != old:
+            changed[key] = (old if isinstance(old, (str, list)) else str(old), new)
+            config[key] = new
+    if not changed:
+        return SettingsReport()
+
+    unclassified = _mark_changed(config, list(changed))
+    original = contents[PROJECT_SETTINGS].decode("utf-8")
+    text = json.dumps(config, indent=4, ensure_ascii=False) + ("\n" if original.endswith("\n") else "")
+    _rewrite_zip(project, infos, contents, {PROJECT_SETTINGS: text})
+    return SettingsReport(changed, unclassified)

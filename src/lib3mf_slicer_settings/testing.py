@@ -3,6 +3,7 @@ Creality Print / OrcaSlicer saves), plus box meshes and binary STLs."""
 
 from __future__ import annotations
 
+import json
 import struct
 import zipfile
 from collections.abc import Iterable
@@ -19,6 +20,33 @@ RELS = (
     "</Relationships>"
 )
 PROJECT_SETTINGS = '{"layer_height": "0.2", "wall_loops": "5"}'
+
+
+def creality_settings(filaments: int = 1) -> dict[str, str | list[str]]:
+    """A small subset of what Creality Print 7.3 saves in Metadata/project_settings.config."""
+    return {
+        "different_settings_to_system": ["skirt_loops;sparse_infill_pattern", *[""] * filaments, ""],
+        "enable_support": "0",
+        "fan_max_speed": ["90"] * filaments,
+        "filament_settings_id": ["Generic PETG @Creality K2 0.4 nozzle"] * filaments,
+        "layer_height": "0.28",
+        "nozzle_diameter": ["0.4"],
+        "outer_wall_speed": ["200"],
+        "print_settings_id": "0.28mm Standard @Creality K2 0.4 nozzle",
+        "printer_settings_id": "Creality K2 0.4 nozzle",
+        "retraction_length": ["0.8"],
+        "skirt_loops": "0",
+        "sparse_infill_density": "15%",
+        "sparse_infill_pattern": "cubic",
+        "top_surface_pattern": "monotonicline",
+        "unknown_to_the_profiles": "0",
+        "wall_loops": "2",
+    }
+
+
+def settings_json(settings: dict[str, str | list[str]]) -> str:
+    """Formatted like Creality Print / Orca write it: 4-space indent, trailing newline."""
+    return json.dumps(settings, indent=4, ensure_ascii=False) + "\n"
 
 
 def box(lo: Vec, hi: Vec) -> Mesh:
@@ -60,6 +88,7 @@ def creality_project(
     source_offset: Vec = (0.0, 0.0, 0.0),
     paint: bool = False,
     source_file: str | None = None,
+    settings: str = PROJECT_SETTINGS,
 ) -> None:
     """Like a Creality Print / Orca project: each mesh (already centred) in 3D/Objects/, placed by
     a component in the root model and a build item with `transform`, plus settings files."""
@@ -78,7 +107,7 @@ def creality_project(
     root = MODEL_HEAD + resources + f" </resources>\n <build>{items}</build>\n</model>\n"
     ox, oy, oz = source_offset
     source = f'<metadata key="source_file" value="{source_file}"/>' if source_file is not None else ""
-    settings = (
+    model_settings = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<config><object id="101"><part id="1">'
         f'{source}<metadata key="source_offset_x" value="{ox}"/><metadata key="source_offset_y" value="{oy}"/>'
         f'<metadata key="source_offset_z" value="{oz}"/></part></object></config>'
@@ -89,8 +118,8 @@ def creality_project(
             "_rels/.rels": RELS,
             "3D/3dmodel.model": root,
             **object_files,
-            "Metadata/project_settings.config": PROJECT_SETTINGS,
-            "Metadata/model_settings.config": settings,
+            "Metadata/project_settings.config": settings,
+            "Metadata/model_settings.config": model_settings,
             "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
         },
     )

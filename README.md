@@ -20,11 +20,12 @@ or `str`.
 - **Scrub local paths.** Slicers record the absolute path of every imported file
   (`source_file`), which can reveal private folder names when you publish a project.
   `scrub_paths` cuts them down to the bare file name. `private_paths` lists any that remain.
+- **Set print settings** (walls, infill, layer height, speeds, fan, ...) in a project, and read
+  them back. Only the changed values change in the file; the slicer shows them as changed from
+  the selected presets.
 - **Read meshes** from binary/ASCII STL and plain 3MF files.
 - **Test helpers** (`lib3mf_slicer_settings.testing`): build small fake slicer projects, plain
   3MFs, box meshes and STLs for your own tests.
-
-Planned: set print settings (walls, infill, layer height, speeds, ...) in a project from Python.
 
 ## Install
 
@@ -54,6 +55,35 @@ print(put_3mf("build/hanger.3mf", "hanger_print.3mf"))
 scrub_paths("hanger_print.3mf")        # -> how many source paths were cut down
 assert private_paths("hanger_print.3mf") == []
 ```
+
+### Print settings
+
+```python
+from lib3mf_slicer_settings import apply_print_settings, read_print_settings
+
+report = apply_print_settings("hanger_print.3mf", {
+    "wall_loops": 5,
+    "sparse_infill_density": "40%",
+    "layer_height": 0.2,
+    "outer_wall_speed": 100,   # per-extruder list: the value is used for every entry
+    "fan_max_speed": [50],     # or give the whole list
+})
+print(report.changed)          # {"wall_loops": ("2", "5"), ...}
+print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
+```
+
+- Keys are the slicer's own names, as in `Metadata/project_settings.config` (the same names as
+  in its profiles). A key the project doesn't have is an error with a suggestion
+  (`wall_loop (did you mean wall_loops?)`), and nothing is written.
+- Values are stored the slicer's way: `True` -> `"1"`, `0.2` -> `"0.2"`, `"40%"` as is.
+- Changed keys are added to `different_settings_to_system`, in the process, filament or printer
+  slot, so the slicer marks them as changed from the preset. Which key goes where comes from
+  `sections.py`, generated from the profiles of Creality Print (`task sections`). Keys it doesn't
+  know are still set, and listed in `report.unclassified`.
+- The presets stay selected (e.g. "0.28mm Standard"), with your values on top.
+- Project-level only: per-object overrides (in `model_settings.config`) are not supported yet.
+
+### Mesh swap
 
 `swap_mesh` refuses projects holding several objects of different shapes, because it can't tell
 which one to replace. It replaces every copy when they are all the same shape. Per-triangle

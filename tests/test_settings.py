@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import json
+import zipfile
+from typing import Any
+
+import pytest
+from plumbum.path.local import LocalPath
+
+from lib3mf_slicer_settings import ThreeMFError, apply_print_settings, read_print_settings
+from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
+
+SETTINGS = "Metadata/project_settings.config"
+PLACED = "1 0 0 0 1 0 0 0 1 0 0 1"
+
+
+def project(tmp: LocalPath, filaments: int = 1) -> LocalPath:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings_json(creality_settings(filaments)))
+    return path
+
+
+def entries(path: LocalPath) -> dict[str, bytes]:
+    with zipfile.ZipFile(path) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+def stored(path: LocalPath) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(entries(path)[SETTINGS])
+    return data
+
+
+def test_sets_scalars_and_lists_and_keeps_everything_else(tmp: LocalPath) -> None:
+    path = project(tmp)
+    before = entries(path)
+
+    report = apply_print_settings(
+        path, {"wall_loops": 5, "sparse_infill_density": "40%", "layer_height": 0.2, "outer_wall_speed": 100}
+    )
+
+    after = entries(path)
+    assert list(after) == list(before)
+    assert all(after[n] == before[n] for n in before if n != SETTINGS)
+    settings = stored(path)
+    assert settings["wall_loops"] == "5"
+    assert settings["sparse_infill_density"] == "40%"
+    assert settings["layer_height"] == "0.2"
+    assert settings["outer_wall_speed"] == ["100"]
+    assert report.changed["wall_loops"] == ("2", "5")
+    assert report.changed["outer_wall_speed"] == (["200"], ["100"])
+    assert report.unclassified == []
+    assert after[SETTINGS].decode() == settings_json(settings)  # Creality's formatting
+
+
+def test_marks_changed_keys_in_the_right_preset_slot(tmp: LocalPath) -> None:
+    path = project(tmp, filaments=2)
+    apply_print_settings(path, {"wall_loops": 5, "fan_max_speed": 50, "retraction_length": 1.2, "skirt_loops": 1})
+    process, filament_1, filament_2, printer = stored(path)["different_settings_to_system"]
+    assert process == "skirt_loops;sparse_infill_pattern;wall_loops"  # existing keys kept, no duplicates
+    assert filament_1 == filament_2 == "fan_max_speed"
+    assert printer == "retraction_length"
+    assert stored(path)["fan_max_speed"] == ["50", "50"]
+
+
+def test_reports_keys_it_cannot_classify(tmp: LocalPath) -> None:
+    path = project(tmp)
+    report = apply_print_settings(path, {"unknown_to_the_profiles": 1})
+    assert report.unclassified == ["unknown_to_the_profiles"]
+    assert stored(path)["unknown_to_the_profiles"] == "1"
+
+
+def test_formats_values_like_the_slicer(tmp: LocalPath) -> None:
+    path = project(tmp, filaments=2)
+    apply_print_settings(path, {"enable_support": True, "layer_height": 0.12000000001, "fan_max_speed": [40, 60.0]})
+    settings = stored(path)
+    assert settings["enable_support"] == "1"
+    assert settings["layer_height"] == "0.12"
+    assert settings["fan_max_speed"] == ["40", "60"]
+
+
+def test_unknown_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
+    path = project(tmp)
+    before = entries(path)
+    with pytest.raises(ThreeMFError, match=r"wall_loop \(did you mean wall_loops\?\)"):
+        apply_print_settings(path, {"layer_height": 0.2, "wall_loop": 5})
+    with pytest.raises(ThreeMFError, match="unknown setting"):
+        apply_print_settings(path, {"different_settings_to_system": ["", "", ""]})
+    assert entries(path) == before
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [({"fan_max_speed": [1, 2]}, "expected 1 values"), ({"wall_loops": [1, 2]}, "single value")],
+)
+def test_value_shape_must_match(tmp: LocalPath, settings: dict[str, object], message: str) -> None:
+    path = project(tmp)
+    before = entries(path)
+    with pytest.raises(ThreeMFError, match=message):
+        apply_print_settings(path, settings)  # type: ignore[arg-type]
+    assert entries(path) == before
+
+
+def test_no_change_leaves_the_file_untouched(tmp: LocalPath) -> None:
+    path = project(tmp)
+    stamp = path.stat().st_mtime_ns
+    report = apply_print_settings(path, {"wall_loops": 2, "sparse_infill_density": "15%", "outer_wall_speed": 200})
+    assert report.changed == {} and path.stat().st_mtime_ns == stamp
+
+
+def test_projects_without_the_preset_list_still_work(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)])  # {"layer_height": "0.2", "wall_loops": "5"}
+    report = apply_print_settings(path, {"wall_loops": 3})
+    assert report.changed == {"wall_loops": ("5", "3")} and report.unclassified == []
+    assert "different_settings_to_system" not in stored(path)
+
+
+def test_read_print_settings(tmp: LocalPath) -> None:
+    settings = read_print_settings(project(tmp))
+    assert settings["wall_loops"] == "2" and settings["fan_max_speed"] == ["90"]
+
+
+def test_plain_3mf_has_no_settings(tmp: LocalPath) -> None:
+    plain_3mf(tmp / "plain.3mf", box((0, 0, 0), (1, 1, 1)))
+    with pytest.raises(ThreeMFError, match="not a Creality/Orca/Bambu project"):
+        apply_print_settings(tmp / "plain.3mf", {"wall_loops": 5})
