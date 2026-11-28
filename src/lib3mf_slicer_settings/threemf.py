@@ -424,13 +424,12 @@ def scrub_paths(path: PathLike) -> int:
     return changed
 
 
-def put_3mf(new_3mf: PathLike, dst: PathLike, label: str | None = None) -> str:
+def put_3mf(new_3mf: PathLike, dst: PathLike) -> SwapReport | None:
     """Installs a freshly generated plain 3MF at dst. Slicer projects keep their settings. An
-    existing dst that isn't a zip is a ThreeMFError (never overwritten)."""
-    shown = label if label is not None else as_path(dst).name
+    existing dst that isn't a zip is a ThreeMFError (never overwritten). Returns the SwapReport
+    of the in-place mesh swap when dst was a slicer project, or None when dst was written as a
+    fresh copy of new_3mf — callers word the outcome themselves."""
     if as_path(dst).exists() and _has_slicer_config(read_package(dst)):
-        report = swap_mesh(dst, read_mesh(new_3mf))
-        note = " (per-triangle painting was dropped)" if report.dropped_paint else ""
-        return f"updated the mesh inside slicer project {shown}, settings kept{note}"
+        return swap_mesh(dst, read_mesh(new_3mf))
     as_path(new_3mf).copy(as_path(dst), override=True)
-    return f"wrote {shown}"
+    return None

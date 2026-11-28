@@ -225,16 +225,24 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
 
     plain_dst = tmp / "plain.3mf"
     plain_3mf(plain_dst, box((0, 0, 0), (1, 1, 1)))
-    assert put_3mf(new, plain_dst) == "wrote plain.3mf"
+    assert put_3mf(new, plain_dst) is None  # plain dst: written as a fresh copy
     assert plain_dst.read(mode="rb") == new.read(mode="rb")
 
-    assert put_3mf(new, tmp / "fresh.3mf") == "wrote fresh.3mf"
+    assert put_3mf(new, tmp / "fresh.3mf") is None
 
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    assert "settings kept" in put_3mf(new, project)
-    assert is_slicer_project(project)
+    report = put_3mf(new, project)
+    assert report is not None
+    assert report.objects == 1 and not report.dropped_paint
+    assert close(report.old_size, (2, 2, 2)) and close(report.new_size, (4, 4, 4))
+    assert is_slicer_project(project)  # settings kept: it is still a slicer project
     assert close(read_mesh(project).size(), (4, 4, 4))
+
+    painted = tmp / "painted.3mf"
+    creality_project(painted, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
+    paint_report = put_3mf(new, painted)
+    assert paint_report is not None and paint_report.dropped_paint
 
 
 # ---------------------------------------------------------------- not a zip
