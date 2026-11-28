@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import math
+import re
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from plumbum.path.local import LocalPath
 
+from lib3mf_slicer_settings._zip import read_package
 from lib3mf_slicer_settings.testing import PROJECT_SETTINGS, binary_stl, box, creality_project, plain_3mf
 from lib3mf_slicer_settings.threemf import (
     Affine,
@@ -14,7 +17,6 @@ from lib3mf_slicer_settings.threemf import (
     ThreeMFError,
     Vec,
     _find_mesh_objects,
-    _rewrite_zip,
     fit_mesh,
     is_slicer_project,
     private_paths,
@@ -113,8 +115,7 @@ def test_slicer_project_detection(tmp: LocalPath) -> None:
 
 def test_finds_world_transform_through_component(tmp: LocalPath) -> None:
     creality_project(tmp / "proj.3mf", [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=130, y=130, z=1))])
-    with zipfile.ZipFile(str(tmp / "proj.3mf")) as z:
-        (obj,) = _find_mesh_objects(z)
+    (obj,) = _find_mesh_objects(read_package(tmp / "proj.3mf").contents)
     assert obj.file == "3D/Objects/object_1.model"
     assert obj.world.apply((0, 0, -1)) == (130, 130, 0)
 
@@ -167,8 +168,7 @@ def test_swap_mesh_keeps_everything_but_the_mesh(tmp: LocalPath) -> None:
     assert 'key="source_offset_z" value="30"' in settings
     assert 'key="source_offset_x" value="-33"' in settings
 
-    with zipfile.ZipFile(str(project)) as z:
-        (obj,) = _find_mesh_objects(z)
+    (obj,) = _find_mesh_objects(read_package(project).contents)
     assert close(obj.mesh.size(), (76, 37.35, 60))
     assert close(obj.mesh.center()[:2] + (0.0,), (0, 0, 0))
     assert math.isclose(min(obj.world.apply(v)[2] for v in obj.mesh.vertices), 0, abs_tol=1e-6)
@@ -180,8 +180,7 @@ def test_swap_replaces_every_copy(tmp: LocalPath) -> None:
     creality_project(project, [(part, IDENTITY_AT.format(x=0, y=0, z=1)), (part, IDENTITY_AT.format(x=50, y=0, z=1))])
     report = swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
     assert report.objects == 2
-    with zipfile.ZipFile(str(project)) as z:
-        assert all(close(o.mesh.size(), (3, 3, 3)) for o in _find_mesh_objects(z))
+    assert all(close(o.mesh.size(), (3, 3, 3)) for o in _find_mesh_objects(read_package(project).contents))
 
 
 def test_swap_refuses_projects_with_different_objects(tmp: LocalPath) -> None:
@@ -222,46 +221,42 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
 
 
 def read_mesh_from_project(project: LocalPath) -> Mesh:
-    with zipfile.ZipFile(str(project)) as z:
-        (obj,) = _find_mesh_objects(z)
+    (obj,) = _find_mesh_objects(read_package(project).contents)
     return obj.mesh
 
 
-# ---------------------------------------------------------------- zip rewrite
+# ---------------------------------------------------------------- not a zip
 
 
-def _plain_zip(path: LocalPath, comment: bytes = b"") -> tuple[list[zipfile.ZipInfo], dict[str, bytes]]:
-    with zipfile.ZipFile(str(path), "w") as z:
-        z.writestr("a.txt", b"a")
-        z.writestr("b.txt", b"b")
-        z.comment = comment
-    with zipfile.ZipFile(str(path)) as z:
-        return z.infolist(), {i.filename: z.read(i.filename) for i in z.infolist()}
+def _junk(tmp: LocalPath) -> LocalPath:
+    path = tmp / "junk.3mf"
+    path.write(b"not a zip at all", mode="wb")
+    return path
 
 
-def test_rewrite_zip_keeps_comment_and_mode_and_leaves_no_temp_file(tmp: LocalPath) -> None:
-    path = tmp / "p.3mf"
-    infos, contents = _plain_zip(path, b"made by hand")
-    path.chmod(0o640)
-    (tmp / "p.3mf.tmp").write(b"unrelated", mode="wb")  # the old fixed temp name must not be touched
-
-    _rewrite_zip(path, infos, contents, {"a.txt": "new"})
-
-    with zipfile.ZipFile(str(path)) as z:
-        assert z.comment == b"made by hand" and z.read("a.txt") == b"new" and z.read("b.txt") == b"b"
-    assert path.stat().st_mode & 0o777 == 0o640
-    assert sorted(p.name for p in tmp.list()) == ["p.3mf", "p.3mf.tmp"]
-    assert (tmp / "p.3mf.tmp").read(mode="rb") == b"unrelated"
+def test_non_zip_is_not_a_slicer_project(tmp: LocalPath) -> None:
+    assert not is_slicer_project(_junk(tmp))
 
 
-def test_rewrite_zip_failure_leaves_the_original_and_no_temp_file(tmp: LocalPath) -> None:
-    path = tmp / "p.3mf"
-    infos, _ = _plain_zip(path)
-    before = path.read(mode="rb")
-    with pytest.raises(KeyError):
-        _rewrite_zip(path, infos, {"a.txt": b"a"}, {})  # "b.txt" has no content
-    assert path.read(mode="rb") == before
-    assert [p.name for p in tmp.list()] == ["p.3mf"]
+@pytest.mark.parametrize(
+    "call",
+    [read_mesh, scrub_paths, private_paths, lambda p: swap_mesh(p, box((0, 0, 0), (1, 1, 1)))],
+    ids=["read_mesh", "scrub_paths", "private_paths", "swap_mesh"],
+)
+def test_non_zip_is_a_threemf_error(tmp: LocalPath, call: Callable[[LocalPath], object]) -> None:
+    path = _junk(tmp)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: not a zip"):
+        call(path)
+    assert path.read(mode="rb") == b"not a zip at all"
+
+
+def test_put_3mf_refuses_to_overwrite_a_non_zip(tmp: LocalPath) -> None:
+    new = tmp / "new.3mf"
+    plain_3mf(new, box((0, 0, 0), (4, 4, 4)))
+    dst = _junk(tmp)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(dst))}: not a zip"):
+        put_3mf(new, dst)
+    assert dst.read(mode="rb") == b"not a zip at all"
 
 
 # ---------------------------------------------------------------- private paths

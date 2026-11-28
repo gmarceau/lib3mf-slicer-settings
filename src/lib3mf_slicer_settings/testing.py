@@ -88,7 +88,7 @@ def creality_project(
     source_offset: Vec = (0.0, 0.0, 0.0),
     paint: bool = False,
     source_file: str | None = None,
-    settings: str = PROJECT_SETTINGS,
+    settings: str | bytes = PROJECT_SETTINGS,
 ) -> None:
     """Like a Creality Print / Orca project: each mesh (already centred) in 3D/Objects/, placed by
     a component in the root model and a build item with `transform`, plus settings files."""

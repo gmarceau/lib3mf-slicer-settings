@@ -12,17 +12,16 @@ from __future__ import annotations
 
 import difflib
 import json
-import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import pydash as py_
 
+from ._zip import PROJECT_SETTINGS, Package, read_package, write_package
+from .common import PathLike, ThreeMFError, format_number
 from .section import Section
 from .sections import SECTION_OF
-from .threemf import PathLike, ThreeMFError, _fmt, _rewrite_zip
 
-PROJECT_SETTINGS = "Metadata/project_settings.config"
 DIFFERENT_KEYS = "different_settings_to_system"
 RESERVED_KEYS = frozenset({DIFFERENT_KEYS, "print_settings_id", "filament_settings_id", "printer_settings_id"})
 """Keys that link the project to its presets; `apply_print_settings` refuses to set them."""
@@ -45,7 +44,7 @@ def _stored(value: Scalar) -> str:
     if isinstance(value, bool):
         return "1" if value else "0"
     if isinstance(value, float):
-        return _fmt(value)
+        return format_number(value)
     return str(value)
 
 
@@ -63,16 +62,19 @@ def _new_value(key: str, old: object, value: SettingValue) -> Stored:
     return _stored(value)
 
 
-def _load(project: PathLike) -> tuple[list[zipfile.ZipInfo], dict[str, bytes], dict[str, object]]:
-    with zipfile.ZipFile(project) as z:
-        infos = z.infolist()
-        contents = {i.filename: z.read(i.filename) for i in infos}
-    if PROJECT_SETTINGS not in contents:
+def _load(project: PathLike) -> tuple[Package, str, dict[str, object]]:
+    """The project's package, its settings text and the settings parsed."""
+    package = read_package(project)
+    if PROJECT_SETTINGS not in package.contents:
         raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
-    config = json.loads(contents[PROJECT_SETTINGS].decode("utf-8"))
+    try:
+        text = package.contents[PROJECT_SETTINGS].decode("utf-8")
+        config = json.loads(text)
+    except ValueError as e:  # UnicodeDecodeError, JSONDecodeError
+        raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not valid UTF-8 JSON ({e})") from e
     if not isinstance(config, dict):
         raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not a JSON object")
-    return infos, contents, config
+    return package, text, config
 
 
 def read_print_settings(project: PathLike) -> dict[str, Stored]:
@@ -109,7 +111,7 @@ def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]
     refused. A single value given for a per-extruder/filament list is
     used for every entry. Every other entry of the 3MF keeps its exact bytes; the file is not
     rewritten if nothing changes."""
-    infos, contents, config = _load(project)
+    package, original, config = _load(project)
     reserved = [k for k in settings if k in RESERVED_KEYS]
     if reserved:
         raise ThreeMFError(
@@ -134,7 +136,6 @@ def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]
         return SettingsReport()
 
     unclassified = _mark_changed(config, list(changed))
-    original = contents[PROJECT_SETTINGS].decode("utf-8")
     text = json.dumps(config, indent=4, ensure_ascii=False) + ("\n" if original.endswith("\n") else "")
-    _rewrite_zip(project, infos, contents, {PROJECT_SETTINGS: text})
+    write_package(project, package, {PROJECT_SETTINGS: text})
     return SettingsReport(changed, unclassified)

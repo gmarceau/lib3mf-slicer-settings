@@ -20,41 +20,30 @@ Metadata/model_settings.config). Those paths name local folders and must not be 
 
 from __future__ import annotations
 
-import os
 import re
-import stat
 import struct
-import tempfile
 import xml.etree.ElementTree as ET
-import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pydash as py_
-from plumbum import local
-from plumbum.path.local import LocalPath
 
-PathLike = str | os.PathLike[str]  # plumbum LocalPath, pathlib.Path or str
+from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, SLICER_CONFIGS, Package, read_package, write_package
+from .common import PathLike as PathLike
+from .common import ThreeMFError as ThreeMFError
+from .common import as_path as as_path
+from .common import format_number
 
-
-def as_path(path: PathLike) -> LocalPath:
-    return local.path(os.fspath(path))
 Vec = tuple[float, float, float]
 Tri = tuple[int, int, int]
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-SLICER_CONFIGS = ("Metadata/project_settings.config", "Metadata/Slic3r_PE.config")
-MODEL_SETTINGS = "Metadata/model_settings.config"
-DEFAULT_ROOT_MODEL = "3D/3dmodel.model"
 SOURCE_FILE_RE = re.compile(r'(key="source_file"\s+value=")([^"]*)(")')
 # Absolute paths of macOS, Linux and Windows home folders / drives.
 ABSOLUTE_PATH_RE = re.compile(r'(?:/Users/|/home/|\b[A-Za-z]:\\)[^"<>\r\n]*')
 SAME_SIZE_TOLERANCE = 0.01  # mm
-
-
-class ThreeMFError(Exception):
-    pass
 
 
 # ---------------------------------------------------------------- meshes
@@ -98,9 +87,8 @@ def read_mesh(path: PathLike) -> Mesh:
     if suffix == ".stl":
         return read_stl(path)
     if suffix == ".3mf":
-        with zipfile.ZipFile(path) as z:
-            root = _root_model_name(z)
-            meshes = [m for _, m, _ in _mesh_objects(z.read(root))]
+        contents = read_package(path).contents
+        meshes = [m for _, m, _ in _mesh_objects(contents[_root_model_name(contents)])]
         if len(meshes) != 1:
             raise ThreeMFError(f"{path}: expected 1 mesh object, found {len(meshes)}")
         return meshes[0]
@@ -204,11 +192,10 @@ def _q(tag: str, ns: str = CORE_NS) -> str:
     return f"{{{ns}}}{tag}"
 
 
-def _root_model_name(z: zipfile.ZipFile) -> str:
-    try:
-        rels = ET.fromstring(z.read("_rels/.rels"))
-    except KeyError:
+def _root_model_name(contents: Mapping[str, bytes]) -> str:
+    if "_rels/.rels" not in contents:
         return DEFAULT_ROOT_MODEL
+    rels = ET.fromstring(contents["_rels/.rels"])
     for rel in rels.iter(_q("Relationship", REL_NS)):
         if rel.get("Type", "").endswith("/3dmodel"):
             return rel.get("Target", DEFAULT_ROOT_MODEL).lstrip("/")
@@ -242,9 +229,9 @@ class _MeshObject:
     world: Affine = field(default_factory=Affine)
 
 
-def _find_mesh_objects(z: zipfile.ZipFile) -> list[_MeshObject]:
-    root_name = _root_model_name(z)
-    root = ET.fromstring(z.read(root_name))
+def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
+    root_name = _root_model_name(contents)
+    root = ET.fromstring(contents[root_name])
     items = {i.get("objectid", ""): Affine.parse(i.get("transform")) for i in root.iter(_q("item"))}
     # (file, child object id) -> (parent object id, component transform)
     parents: dict[tuple[str, str], tuple[str, Affine]] = {}
@@ -256,7 +243,7 @@ def _find_mesh_objects(z: zipfile.ZipFile) -> list[_MeshObject]:
     model_files = sorted({root_name, *(f for f, _ in parents)})
     objects: list[_MeshObject] = []
     for name in model_files:
-        for oid, mesh, painted in _mesh_objects(z.read(name)):
+        for oid, mesh, painted in _mesh_objects(contents[name]):
             world = Affine()
             key = (name, oid)
             if key in parents:
@@ -268,12 +255,18 @@ def _find_mesh_objects(z: zipfile.ZipFile) -> list[_MeshObject]:
     return objects
 
 
+def _has_slicer_config(package: Package) -> bool:
+    return any(c in package.contents for c in SLICER_CONFIGS)
+
+
 def is_slicer_project(path: PathLike) -> bool:
+    """Whether `path` is a 3MF saved by a slicer (False if it is missing or not a zip)."""
     if not as_path(path).exists():
         return False
-    with zipfile.ZipFile(path) as z:
-        names = set(z.namelist())
-    return any(c in names for c in SLICER_CONFIGS)
+    try:
+        return _has_slicer_config(read_package(path))
+    except ThreeMFError:
+        return False
 
 
 # ---------------------------------------------------------------- mesh swap
@@ -297,15 +290,11 @@ def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> list[Vec]:
     return [_add(v, lift) for v in moved]
 
 
-def _fmt(x: float) -> str:
-    text = f"{x:.9g}"
-    return "0" if text == "-0" else text
-
-
 def _mesh_xml(vertices: list[Vec], triangles: list[Tri], indent: str) -> str:
     i1, i2 = indent + " ", indent + "  "
+    f = format_number
     lines = [f"<mesh>", f"{i1}<vertices>"]
-    lines += [f'{i2}<vertex x="{_fmt(x)}" y="{_fmt(y)}" z="{_fmt(z)}"/>' for x, y, z in vertices]
+    lines += [f'{i2}<vertex x="{f(x)}" y="{f(y)}" z="{f(z)}"/>' for x, y, z in vertices]
     lines += [f"{i1}</vertices>", f"{i1}<triangles>"]
     lines += [f'{i2}<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in triangles]
     lines += [f"{i1}</triangles>", f"{indent}</mesh>"]
@@ -332,17 +321,16 @@ def _replace_object_mesh(model_text: str, object_id: str, vertices: list[Vec], t
 def _update_source_offsets(config_text: str, center: Vec) -> str:
     for axis, value in zip("xyz", center):
         config_text = re.sub(
-            rf'(key="source_offset_{axis}"\s+value=")[^"]*(")', rf"\g<1>{_fmt(value)}\g<2>", config_text
+            rf'(key="source_offset_{axis}"\s+value=")[^"]*(")', rf"\g<1>{format_number(value)}\g<2>", config_text
         )
     return config_text
 
 
 def swap_mesh(project: PathLike, new: Mesh) -> SwapReport:
     """Replaces the mesh of every object in a slicer project with `new`, keeping everything else."""
-    with zipfile.ZipFile(project) as z:
-        infos = z.infolist()
-        contents = {i.filename: z.read(i.filename) for i in infos}
-        objects = _find_mesh_objects(z)
+    package = read_package(project)
+    contents = package.contents
+    objects = _find_mesh_objects(contents)
     if not objects:
         raise ThreeMFError(f"{project}: no mesh objects")
     sizes = [o.mesh.size() for o in objects]
@@ -357,34 +345,12 @@ def swap_mesh(project: PathLike, new: Mesh) -> SwapReport:
         text = texts.get(obj.file, contents[obj.file].decode("utf-8"))
         vertices = fit_mesh(obj.mesh, new, obj.world)
         texts[obj.file] = _replace_object_mesh(text, obj.id, vertices, new.triangles)
-    if MODEL_SETTINGS in contents:
-        settings = _update_source_offsets(contents[MODEL_SETTINGS].decode("utf-8"), new.center())
-        texts[MODEL_SETTINGS], _ = _scrub_source_files(settings)
+    model_settings = package.text(MODEL_SETTINGS)
+    if model_settings is not None:
+        texts[MODEL_SETTINGS], _ = _scrub_source_files(_update_source_offsets(model_settings, new.center()))
 
-    _rewrite_zip(project, infos, contents, texts)
+    write_package(project, package, texts)
     return SwapReport(len(objects), sizes[0], new.size(), py_.some(objects, lambda o: o.painted))
-
-
-def _rewrite_zip(path: PathLike, infos: list[zipfile.ZipInfo], contents: dict[str, bytes], texts: dict[str, str]) -> None:
-    """Writes the zip back with the same entries in the same order, replacing those in `texts`.
-    Keeps the zip comment and file mode; goes through a unique temp file next to `path`, removed on error."""
-    dest = as_path(path)
-    with zipfile.ZipFile(dest) as old:
-        comment = old.comment
-    fd, name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".tmp", dir=dest.dirname)
-    os.close(fd)
-    tmp = local.path(name)
-    try:
-        with zipfile.ZipFile(tmp, "w") as out:
-            out.comment = comment
-            for info in infos:
-                data = texts[info.filename].encode("utf-8") if info.filename in texts else contents[info.filename]
-                out.writestr(info, data)
-        tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
-        tmp.move(dest)
-    finally:
-        if tmp.exists():
-            tmp.delete()
 
 
 # ---------------------------------------------------------------- private paths
@@ -407,34 +373,33 @@ def private_paths(path: PathLike) -> list[str]:
     """The absolute local paths found in the text entries of a 3MF, as "entry: path".
     Entries that are not UTF-8 text (thumbnails, pictures, ...) are skipped."""
     found: list[str] = []
-    with zipfile.ZipFile(path) as z:
-        for name in z.namelist():
-            try:
-                text = z.read(name).decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-            found += [f"{name}: {match}" for match in sorted(set(ABSOLUTE_PATH_RE.findall(text)))]
+    for name, data in read_package(path).contents.items():
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        found += [f"{name}: {match}" for match in sorted(set(ABSOLUTE_PATH_RE.findall(text)))]
     return found
 
 
 def scrub_paths(path: PathLike) -> int:
     """Replaces the absolute `source_file` paths of a slicer project by bare file names, keeping
     every other byte. Returns how many were replaced (0: the file is left untouched)."""
-    with zipfile.ZipFile(path) as z:
-        infos = z.infolist()
-        contents = {i.filename: z.read(i.filename) for i in infos}
-    if MODEL_SETTINGS not in contents:
+    package = read_package(path)
+    model_settings = package.text(MODEL_SETTINGS)
+    if model_settings is None:
         return 0
-    text, changed = _scrub_source_files(contents[MODEL_SETTINGS].decode("utf-8"))
+    text, changed = _scrub_source_files(model_settings)
     if changed:
-        _rewrite_zip(path, infos, contents, {MODEL_SETTINGS: text})
+        write_package(path, package, {MODEL_SETTINGS: text})
     return changed
 
 
 def put_3mf(new_3mf: PathLike, dst: PathLike, label: str | None = None) -> str:
-    """Installs a freshly generated plain 3MF at dst. Slicer projects keep their settings."""
+    """Installs a freshly generated plain 3MF at dst. Slicer projects keep their settings. An
+    existing dst that isn't a zip is a ThreeMFError (never overwritten)."""
     shown = label if label is not None else as_path(dst).name
-    if is_slicer_project(dst):
+    if as_path(dst).exists() and _has_slicer_config(read_package(dst)):
         report = swap_mesh(dst, read_mesh(new_3mf))
         note = " (per-triangle painting was dropped)" if report.dropped_paint else ""
         return f"updated the mesh inside slicer project {shown}, settings kept{note}"

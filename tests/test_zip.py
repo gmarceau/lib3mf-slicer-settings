@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import re
+import zipfile
+
+import pytest
+from plumbum.path.local import LocalPath
+
+from lib3mf_slicer_settings._zip import Package, read_package, write_package
+from lib3mf_slicer_settings.threemf import ThreeMFError
+
+
+def _plain_zip(path: LocalPath, comment: bytes = b"") -> Package:
+    with zipfile.ZipFile(str(path), "w") as z:
+        z.writestr("a.txt", b"a")
+        z.writestr("b.txt", b"b")
+        z.comment = comment
+    return read_package(path)
+
+
+def test_read_package(tmp: LocalPath) -> None:
+    package = _plain_zip(tmp / "p.3mf", b"made by hand")
+    assert [i.filename for i in package.infos] == ["a.txt", "b.txt"]
+    assert package.contents == {"a.txt": b"a", "b.txt": b"b"} and package.comment == b"made by hand"
+    assert package.text("a.txt") == "a" and package.text("missing") is None
+
+
+@pytest.mark.parametrize("data", [b"not a zip at all", b""])
+def test_read_package_of_a_non_zip_is_a_threemf_error(tmp: LocalPath, data: bytes) -> None:
+    path = tmp / "junk.3mf"
+    path.write(data, mode="wb")
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: not a zip"):
+        read_package(path)
+
+
+def test_write_package_keeps_comment_and_mode_and_leaves_no_temp_file(tmp: LocalPath) -> None:
+    path = tmp / "p.3mf"
+    package = _plain_zip(path, b"made by hand")
+    path.chmod(0o640)
+    (tmp / "p.3mf.tmp").write(b"unrelated", mode="wb")  # the old fixed temp name must not be touched
+
+    write_package(path, package, {"a.txt": "new"})
+
+    with zipfile.ZipFile(str(path)) as z:
+        assert z.comment == b"made by hand" and z.read("a.txt") == b"new" and z.read("b.txt") == b"b"
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert sorted(p.name for p in tmp.list()) == ["p.3mf", "p.3mf.tmp"]
+    assert (tmp / "p.3mf.tmp").read(mode="rb") == b"unrelated"
+
+
+def test_write_package_failure_leaves_the_original_and_no_temp_file(tmp: LocalPath) -> None:
+    path = tmp / "p.3mf"
+    package = _plain_zip(path)
+    before = path.read(mode="rb")
+    with pytest.raises(KeyError):
+        write_package(path, Package(package.infos, {"a.txt": b"a"}), {})  # "b.txt" has no content
+    assert path.read(mode="rb") == before
+    assert [p.name for p in tmp.list()] == ["p.3mf"]

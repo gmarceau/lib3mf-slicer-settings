@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import zipfile
 from typing import Any
 
@@ -149,6 +150,32 @@ def test_projects_without_the_preset_list_still_work(tmp: LocalPath) -> None:
 def test_read_print_settings(tmp: LocalPath) -> None:
     settings = read_print_settings(project(tmp))
     assert settings["wall_loops"] == "2" and settings["fan_max_speed"] == ["90"]
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ('{"wall_loops": ', "not valid UTF-8 JSON"),
+        (b'{"name": "\xff"}', "not valid UTF-8 JSON"),
+        ('["wall_loops"]', "not a JSON object"),
+    ],
+)
+def test_unreadable_settings_are_a_threemf_error(tmp: LocalPath, settings: str | bytes, message: str) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings)
+    before = entries(path)
+    for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
+        with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {SETTINGS} is {message}"):
+            call(path)
+    assert entries(path) == before
+
+
+def test_non_zip_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "junk.3mf"
+    path.write(b"not a zip at all", mode="wb")
+    for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
+        with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: not a zip"):
+            call(path)
 
 
 def test_plain_3mf_has_no_settings(tmp: LocalPath) -> None:
