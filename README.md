@@ -8,7 +8,9 @@ they drop the slicer's own entries (`Metadata/project_settings.config`,
 `Metadata/model_settings.config`, ...). This library edits the 3MF zip in place: only the entries
 it changes are rewritten, every other entry keeps its exact bytes, in the same order.
 
-Pure Python, standard library only, fully typed (`mypy --strict`).
+Pure Python, fully typed (`mypy --strict`). Depends on [plumbum](https://plumbum.readthedocs.io)
+and [pydash](https://pydash.readthedocs.io). Paths can be plumbum `local.path`, `pathlib.Path`
+or `str`.
 
 ## What it does
 
@@ -72,10 +74,16 @@ Creality Print, OrcaSlicer and Bambu Studio share one layout (PrusaSlicer differ
 
 ## Develop
 
+Uses [uv](https://docs.astral.sh/uv/) and [go-task](https://taskfile.dev):
+
 ```bash
-uv run pytest
-uv run mypy
+task            # tests (pytest) + type checks (mypy --strict)
+task test
+task typecheck
 ```
+
+Each Taskfile cmd is a single command, without shell code (a test enforces it). Logic belongs
+in Python.
 
 ## License
 

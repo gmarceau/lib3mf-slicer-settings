@@ -7,7 +7,10 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Guillaume Marceau" }]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "plumbum>=1.9",
+    "pydash>=8",
+]
 keywords = ["3mf", "3d-printing", "slicer", "orcaslicer", "creality-print", "bambu-studio"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -23,6 +26,8 @@ Repository = "https://github.com/gmarceau/lib3mf-slicer-settings"
 dev = [
     "mypy>=1.13",
     "pytest>=8",
+    "pyyaml>=6",
+    "types-pyyaml>=6",
 ]
 
 [build-system]

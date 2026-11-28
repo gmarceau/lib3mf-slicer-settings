@@ -6,9 +6,7 @@ from __future__ import annotations
 import struct
 import zipfile
 from collections.abc import Iterable
-from pathlib import Path
-
-from .threemf import Mesh, PathLike, Tri, Vec
+from .threemf import Mesh, PathLike, Tri, Vec, as_path
 
 MODEL_HEAD = (
     '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" '
@@ -102,4 +100,4 @@ def binary_stl(path: PathLike, mesh: Mesh) -> None:
     data = bytearray(b"\0" * 80) + struct.pack("<I", len(mesh.triangles))
     for a, b, c in mesh.triangles:
         data += struct.pack("<12fH", 0, 0, 0, *mesh.vertices[a], *mesh.vertices[b], *mesh.vertices[c], 0)
-    Path(path).write_bytes(bytes(data))
+    as_path(path).write(bytes(data), mode="wb")

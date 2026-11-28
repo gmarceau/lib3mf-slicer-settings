@@ -22,14 +22,20 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path
 
-PathLike = str | os.PathLike[str]
+import pydash as py_
+from plumbum import local
+from plumbum.path.local import LocalPath
+
+PathLike = str | os.PathLike[str]  # plumbum LocalPath, pathlib.Path or str
+
+
+def as_path(path: PathLike) -> LocalPath:
+    return local.path(os.fspath(path))
 Vec = tuple[float, float, float]
 Tri = tuple[int, int, int]
 
@@ -86,7 +92,7 @@ def _scale(a: Vec, k: float) -> Vec:
 
 def read_mesh(path: PathLike) -> Mesh:
     """Reads the single mesh of an STL or of a plain 3MF (e.g. written by OpenSCAD)."""
-    suffix = Path(path).suffix.lower()
+    suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
         return read_stl(path)
     if suffix == ".3mf":
@@ -100,7 +106,8 @@ def read_mesh(path: PathLike) -> Mesh:
 
 
 def read_stl(path: PathLike) -> Mesh:
-    data = Path(path).read_bytes()
+    raw = as_path(path).read(mode="rb")
+    data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
     index: dict[Vec, int] = {}
     vertices: list[Vec] = []
     triangles: list[Tri] = []
@@ -256,7 +263,7 @@ def _find_mesh_objects(z: zipfile.ZipFile) -> list[_MeshObject]:
 
 
 def is_slicer_project(path: PathLike) -> bool:
-    if not Path(path).exists():
+    if not as_path(path).exists():
         return False
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
@@ -349,17 +356,17 @@ def swap_mesh(project: PathLike, new: Mesh) -> SwapReport:
         texts[MODEL_SETTINGS], _ = _scrub_source_files(settings)
 
     _rewrite_zip(project, infos, contents, texts)
-    return SwapReport(len(objects), sizes[0], new.size(), any(o.painted for o in objects))
+    return SwapReport(len(objects), sizes[0], new.size(), py_.some(objects, lambda o: o.painted))
 
 
 def _rewrite_zip(path: PathLike, infos: list[zipfile.ZipInfo], contents: dict[str, bytes], texts: dict[str, str]) -> None:
     """Writes the zip back with the same entries in the same order, replacing those in `texts`."""
-    tmp = Path(os.fspath(path) + ".tmp")
+    tmp = local.path(os.fspath(path) + ".tmp")
     with zipfile.ZipFile(tmp, "w") as out:
         for info in infos:
             data = texts[info.filename].encode("utf-8") if info.filename in texts else contents[info.filename]
             out.writestr(info, data)
-    os.replace(tmp, path)
+    tmp.move(as_path(path))
 
 
 # ---------------------------------------------------------------- private paths
@@ -408,10 +415,10 @@ def scrub_paths(path: PathLike) -> int:
 
 def put_3mf(new_3mf: PathLike, dst: PathLike, label: str | None = None) -> str:
     """Installs a freshly generated plain 3MF at dst. Slicer projects keep their settings."""
-    shown = label if label is not None else Path(dst).name
+    shown = label if label is not None else as_path(dst).name
     if is_slicer_project(dst):
         report = swap_mesh(dst, read_mesh(new_3mf))
         note = " (per-triangle painting was dropped)" if report.dropped_paint else ""
         return f"updated the mesh inside slicer project {shown}, settings kept{note}"
-    shutil.copyfile(new_3mf, dst)
+    as_path(new_3mf).copy(as_path(dst), override=True)
     return f"wrote {shown}"

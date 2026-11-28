@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.testing import PROJECT_SETTINGS, binary_stl, box, creality_project, plain_3mf
 from lib3mf_slicer_settings.threemf import (
@@ -61,15 +62,15 @@ def test_affine_parse_rejects_garbage() -> None:
 # ---------------------------------------------------------------- reading
 
 
-def test_read_binary_stl_dedupes_vertices(tmp: Path) -> None:
+def test_read_binary_stl_dedupes_vertices(tmp: LocalPath) -> None:
     binary_stl(tmp / "b.stl", box((0, 0, 0), (1, 2, 3)))
     mesh = read_mesh(tmp / "b.stl")
     assert len(mesh.vertices) == 8 and len(mesh.triangles) == 12
     assert mesh.size() == (1, 2, 3)
 
 
-def test_read_ascii_stl(tmp: Path) -> None:
-    (tmp / "a.stl").write_text(
+def test_read_ascii_stl(tmp: LocalPath) -> None:
+    (tmp / "a.stl").write(
         "solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
         "endloop\nendfacet\nendsolid x\n",
         encoding="utf-8",
@@ -78,12 +79,12 @@ def test_read_ascii_stl(tmp: Path) -> None:
     assert mesh.triangles == [(0, 1, 2)] and mesh.size() == (1, 1, 0)
 
 
-def test_read_plain_3mf(tmp: Path) -> None:
+def test_read_plain_3mf(tmp: LocalPath) -> None:
     plain_3mf(tmp / "p.3mf", box((-1, 0, 0), (1, 4, 6)))
     assert read_mesh(tmp / "p.3mf").center() == (0, 2, 3)
 
 
-def test_slicer_project_detection(tmp: Path) -> None:
+def test_slicer_project_detection(tmp: LocalPath) -> None:
     plain_3mf(tmp / "plain.3mf", box((0, 0, 0), (1, 1, 1)))
     creality_project(tmp / "proj.3mf", [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     assert not is_slicer_project(tmp / "plain.3mf")
@@ -91,7 +92,7 @@ def test_slicer_project_detection(tmp: Path) -> None:
     assert not is_slicer_project(tmp / "missing.3mf")
 
 
-def test_finds_world_transform_through_component(tmp: Path) -> None:
+def test_finds_world_transform_through_component(tmp: LocalPath) -> None:
     creality_project(tmp / "proj.3mf", [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=130, y=130, z=1))])
     with zipfile.ZipFile(str(tmp / "proj.3mf")) as z:
         (obj,) = _find_mesh_objects(z)
@@ -123,12 +124,12 @@ def test_fit_mesh_keeps_bed_contact_when_rotated() -> None:
 # ---------------------------------------------------------------- swapping
 
 
-def _entries(path: Path) -> dict[str, bytes]:
+def _entries(path: LocalPath) -> dict[str, bytes]:
     with zipfile.ZipFile(str(path)) as z:
         return {n: z.read(n) for n in z.namelist()}
 
 
-def test_swap_mesh_keeps_everything_but_the_mesh(tmp: Path) -> None:
+def test_swap_mesh_keeps_everything_but_the_mesh(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     old = box((-38, -18.675, -28), (38, 18.675, 28))
     creality_project(project, [(old, IDENTITY_AT.format(x=130, y=130, z=28))], source_offset=(-33, 5.575, 28))
@@ -154,7 +155,7 @@ def test_swap_mesh_keeps_everything_but_the_mesh(tmp: Path) -> None:
     assert math.isclose(min(obj.world.apply(v)[2] for v in obj.mesh.vertices), 0, abs_tol=1e-6)
 
 
-def test_swap_replaces_every_copy(tmp: Path) -> None:
+def test_swap_replaces_every_copy(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     part = box((-1, -1, -1), (1, 1, 1))
     creality_project(project, [(part, IDENTITY_AT.format(x=0, y=0, z=1)), (part, IDENTITY_AT.format(x=50, y=0, z=1))])
@@ -164,7 +165,7 @@ def test_swap_replaces_every_copy(tmp: Path) -> None:
         assert all(close(o.mesh.size(), (3, 3, 3)) for o in _find_mesh_objects(z))
 
 
-def test_swap_refuses_projects_with_different_objects(tmp: Path) -> None:
+def test_swap_refuses_projects_with_different_objects(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     creality_project(
         project,
@@ -177,20 +178,20 @@ def test_swap_refuses_projects_with_different_objects(tmp: Path) -> None:
     assert _entries(project) == before
 
 
-def test_swap_reports_dropped_paint(tmp: Path) -> None:
+def test_swap_reports_dropped_paint(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
     assert swap_mesh(project, box((0, 0, 0), (2, 2, 2))).dropped_paint
 
 
-def test_put_3mf_copies_plain_and_swaps_projects(tmp: Path) -> None:
+def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
     new = tmp / "new.3mf"
     plain_3mf(new, box((0, 0, 0), (4, 4, 4)))
 
     plain_dst = tmp / "plain.3mf"
     plain_3mf(plain_dst, box((0, 0, 0), (1, 1, 1)))
     assert put_3mf(new, plain_dst) == "wrote plain.3mf"
-    assert plain_dst.read_bytes() == new.read_bytes()
+    assert plain_dst.read(mode="rb") == new.read(mode="rb")
 
     assert put_3mf(new, tmp / "fresh.3mf") == "wrote fresh.3mf"
 
@@ -201,7 +202,7 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: Path) -> None:
     assert close(read_mesh_from_project(project).size(), (4, 4, 4))
 
 
-def read_mesh_from_project(project: Path) -> Mesh:
+def read_mesh_from_project(project: LocalPath) -> Mesh:
     with zipfile.ZipFile(str(project)) as z:
         (obj,) = _find_mesh_objects(z)
     return obj.mesh
@@ -215,7 +216,7 @@ MAC_SOURCE = "/Users/someone/Private Folder/Sub/part.3mf"
 @pytest.mark.parametrize(
     "source", [MAC_SOURCE, "/home/someone/x/part.3mf", "C:\\Users\\someone\\x\\part.3mf"]
 )
-def test_scrub_paths_keeps_only_the_file_name(tmp: Path, source: str) -> None:
+def test_scrub_paths_keeps_only_the_file_name(tmp: LocalPath, source: str) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=source)
     before = _entries(project)
@@ -230,7 +231,7 @@ def test_scrub_paths_keeps_only_the_file_name(tmp: Path, source: str) -> None:
     assert 'key="source_file" value="part.3mf"' in after["Metadata/model_settings.config"].decode()
 
 
-def test_scrub_paths_leaves_clean_files_untouched(tmp: Path) -> None:
+def test_scrub_paths_leaves_clean_files_untouched(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file="part.3mf")
     plain = tmp / "plain.3mf"
@@ -240,8 +241,16 @@ def test_scrub_paths_leaves_clean_files_untouched(tmp: Path) -> None:
     assert {p: p.stat().st_mtime_ns for p in (project, plain)} == stamps
 
 
-def test_swap_mesh_scrubs_source_paths(tmp: Path) -> None:
+def test_swap_mesh_scrubs_source_paths(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=MAC_SOURCE)
     swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
     assert private_paths(project) == []
+
+
+def test_accepts_pathlib_and_str_paths(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    creality_project(Path(project), [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    binary_stl(str(tmp / "n.stl"), box((0, 0, 0), (2, 2, 2)))
+    assert is_slicer_project(Path(project)) and is_slicer_project(str(project))
+    assert swap_mesh(Path(project), read_mesh(Path(tmp / "n.stl"))).objects == 1

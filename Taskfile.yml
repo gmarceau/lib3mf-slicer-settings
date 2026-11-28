@@ -1,0 +1,23 @@
+# Development tasks of lib3mf-slicer-settings (go-task: https://taskfile.dev).
+#   task            run the tests and type checks
+#   task test       pytest
+#   task typecheck  mypy --strict
+# Each cmd is one command (no shell code); a test keeps it that way.
+version: '3'
+
+tasks:
+  default:
+    desc: Run the tests and type checks
+    deps: [check]
+
+  check:
+    desc: Run the tests and type checks
+    deps: [test, typecheck]
+
+  test:
+    desc: Run the tests (pytest)
+    cmds: [uv run pytest]
+
+  typecheck:
+    desc: Type check (mypy --strict)
+    cmds: [uv run mypy]
