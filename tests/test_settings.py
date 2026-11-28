@@ -7,6 +7,7 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings import (
+    Change,
     SettingsReport,
     SettingValue,
     Stored,
@@ -73,6 +74,8 @@ def test_sets_scalars_and_lists_and_keeps_everything_else(tmp: LocalPath) -> Non
     assert report.changed["wall_loops"] == ("2", "5")
     assert report.changed["outer_wall_speed"] == (["200"], ["100"])
     assert report.unclassified == []
+    assert report.changes["wall_loops"] == Change("2", "5", Section.PROCESS, True)
+    assert report.changes["outer_wall_speed"] == Change(["200"], ["100"], Section.PROCESS, True)
     assert after[SETTINGS].decode() == settings_json(settings)  # Creality's formatting
 
 
@@ -112,6 +115,7 @@ def test_reports_keys_it_cannot_classify() -> None:
     settings = config()
     report = _update_config(settings, {"unknown_to_the_profiles": 1})
     assert report.unclassified == ["unknown_to_the_profiles"]
+    assert report.changes["unknown_to_the_profiles"] == Change("0", "1", None, False)
     assert settings["unknown_to_the_profiles"] == "1"
 
 
@@ -152,13 +156,16 @@ def test_value_shape_must_match(settings: dict[str, SettingValue], message: str)
 def test_no_change_reports_nothing() -> None:
     settings = config()
     report = _update_config(settings, {"wall_loops": 2, "sparse_infill_density": "15%", "outer_wall_speed": 200})
-    assert report == SettingsReport() and settings == config()
+    assert report == SettingsReport() and report.changes == {} and settings == config()
 
 
 def test_configs_without_the_preset_list_still_work() -> None:
     settings: dict[str, Stored] = {"layer_height": "0.2", "wall_loops": "5"}
     report = _update_config(settings, {"wall_loops": 3})
     assert report.changed == {"wall_loops": ("5", "3")} and report.unclassified == []
+    # the key is classified, but the project has no preset list to mark it in: not unclassified,
+    # yet not marked either (what the coarse (changed, unclassified) report couldn't tell apart)
+    assert report.changes["wall_loops"] == Change("5", "3", Section.PROCESS, False)
     assert settings == {"layer_height": "0.2", "wall_loops": "3"}
 
 

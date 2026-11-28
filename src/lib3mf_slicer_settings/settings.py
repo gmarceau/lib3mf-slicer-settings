@@ -36,12 +36,37 @@ Stored = str | list[str]
 
 
 @dataclass(frozen=True)
+class Change:
+    """What happened to one setting the caller set."""
+
+    old: Stored
+    """The value as the project stored it."""
+    new: Stored
+    """The value now stored, in the slicer's own format."""
+    section: Section | None
+    """The section the key belongs to (process, filament or printer), or None when the key is not
+    in the generated section table."""
+    marked: bool
+    """Whether the key is listed in different_settings_to_system as changed from the preset:
+    False when the project keeps no such list, or when the key's section isn't known."""
+
+
+@dataclass(frozen=True)
 class SettingsReport:
-    changed: dict[str, tuple[Stored, Stored]] = field(default_factory=dict)
-    """key -> (old value, new value), as stored in the file."""
-    unclassified: list[str] = field(default_factory=list)
-    """Changed keys not known as process, filament or printer settings, so not marked as changed
-    from the preset (the slicer may show them as unchanged)."""
+    changes: Mapping[str, Change] = field(default_factory=dict)
+    """The keys that changed, and how: the new value, its section, whether the slicer will show
+    it as changed from the preset."""
+
+    @property
+    def changed(self) -> dict[str, tuple[Stored, Stored]]:
+        """The changed keys, as key -> (old value, new value), as stored in the file."""
+        return {key: (change.old, change.new) for key, change in self.changes.items()}
+
+    @property
+    def unclassified(self) -> list[str]:
+        """Changed keys not known as process, filament or printer settings, so not marked as
+        changed from the preset (the slicer may show them as unchanged)."""
+        return [key for key, change in self.changes.items() if change.section is None]
 
 
 def _stored(value: Scalar) -> str:
@@ -147,22 +172,23 @@ def _joined(slot: str, key: str) -> str:
     return ";".join(py_.uniq([k for k in slot.split(";") if k] + [key]))
 
 
-def _mark_changed(config: dict[str, Stored], keys: list[str]) -> list[str]:
+def _mark_changed(config: dict[str, Stored], keys: Iterable[str]) -> dict[str, bool]:
     """Marks `keys` as changed from the preset in different_settings_to_system, in the slot of
-    their section. Returns those it couldn't place (not in the section table). Does nothing when
-    the project has no preset list to keep up to date."""
+    their section. Returns, per key, whether it was marked: False when the project has no preset
+    list to keep up to date, or the key's section isn't known."""
     preset = ChangedFromPreset.parse(config.get(DIFFERENT_KEYS))
     if preset is None:
-        return []
-    unclassified: list[str] = []
+        return dict.fromkeys(keys, False)
+    marked: dict[str, bool] = {}
     for key in keys:
         section = SECTION_OF.get(key)
         if section is None:
-            unclassified.append(key)
+            marked[key] = False
         else:
             preset.add(key, section)
+            marked[key] = True
     config[DIFFERENT_KEYS] = preset.to_slots()
-    return unclassified
+    return marked
 
 
 def _check_keys(config: Mapping[str, Stored], keys: Iterable[str]) -> None:
@@ -182,19 +208,22 @@ def _check_keys(config: Mapping[str, Stored], keys: Iterable[str]) -> None:
 
 
 def _update_config(config: dict[str, Stored], settings: Mapping[str, SettingValue]) -> SettingsReport:
-    """Stores `settings` in `config` (in place, keys already checked) and marks the changed keys in
-    different_settings_to_system. A bad value shape raises ThreeMFError, possibly after `config`
+    """Stores `settings` in `config` (in place, keys already checked) and marks the changed keys
+    in different_settings_to_system. A bad value shape raises ThreeMFError, possibly after `config`
     was partly updated."""
-    changed: dict[str, tuple[Stored, Stored]] = {}
+    edits: dict[str, tuple[Stored, Stored]] = {}
     for key, value in settings.items():
         old = config[key]
         new = _new_value(key, old, value)
         if new != old:
-            changed[key] = (old, new)
+            edits[key] = (old, new)
             config[key] = new
-    if not changed:
+    if not edits:
         return SettingsReport()
-    return SettingsReport(changed, _mark_changed(config, list(changed)))
+    marked = _mark_changed(config, edits)
+    return SettingsReport(
+        {key: Change(old, new, SECTION_OF.get(key), marked[key]) for key, (old, new) in edits.items()}
+    )
 
 
 def dump_project_settings(config: Mapping[str, Stored], trailing_newline: bool = True) -> str:
@@ -216,7 +245,7 @@ def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
     report = _update_config(config, settings)
-    if report.changed:
+    if report.changes:
         text = dump_project_settings(config, trailing_newline=original.endswith("\n"))
         write_package(project, package, {PROJECT_SETTINGS: text})
     return report

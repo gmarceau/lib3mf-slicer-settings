@@ -1,7 +1,7 @@
 """Edit slicer 3MF projects (Creality Print, OrcaSlicer, Bambu Studio, PrusaSlicer) without losing
 their print settings, plate layout or thumbnails."""
 
-from .settings import SettingsReport, SettingValue, Stored, apply_print_settings, read_print_settings
+from .settings import Change, SettingsReport, SettingValue, Stored, apply_print_settings, read_print_settings
 from .threemf import (
     Affine,
     Mesh,
@@ -24,6 +24,7 @@ from .threemf import (
 
 __all__ = [
     "Affine",
+    "Change",
     "Mesh",
     "PathLike",
     "SettingValue",
