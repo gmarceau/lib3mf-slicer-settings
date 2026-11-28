@@ -105,6 +105,24 @@ def test_read_plain_3mf(tmp: LocalPath) -> None:
     assert read_mesh(tmp / "p.3mf").center() == (0, 2, 3)
 
 
+def test_read_slicer_project(tmp: LocalPath) -> None:
+    part = box((-1, -2, -3), (1, 2, 3))
+    creality_project(tmp / "one.3mf", [(part, IDENTITY_AT.format(x=130, y=130, z=3))])
+    creality_project(tmp / "copies.3mf", [(part, IDENTITY_AT.format(x=0, y=0, z=3)), (part, ROT_X_90.format(x=50, y=0, z=2))])
+    assert read_mesh(tmp / "one.3mf") == part  # local coordinates, not placed on the plate
+    assert read_mesh(tmp / "copies.3mf") == part
+
+
+def test_read_slicer_project_with_different_meshes_is_an_error(tmp: LocalPath) -> None:
+    creality_project(
+        tmp / "proj.3mf",
+        [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1)),
+         (box((-2, -1, -1), (2, 1, 1)), IDENTITY_AT.format(x=50, y=0, z=1))],
+    )
+    with pytest.raises(ThreeMFError, match="found 2$"):
+        read_mesh(tmp / "proj.3mf")
+
+
 def test_slicer_project_detection(tmp: LocalPath) -> None:
     plain_3mf(tmp / "plain.3mf", box((0, 0, 0), (1, 1, 1)))
     creality_project(tmp / "proj.3mf", [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
@@ -180,7 +198,7 @@ def test_swap_replaces_every_copy(tmp: LocalPath) -> None:
     creality_project(project, [(part, IDENTITY_AT.format(x=0, y=0, z=1)), (part, IDENTITY_AT.format(x=50, y=0, z=1))])
     report = swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
     assert report.objects == 2
-    assert all(close(o.mesh.size(), (3, 3, 3)) for o in _find_mesh_objects(read_package(project).contents))
+    assert close(read_mesh(project).size(), (3, 3, 3))  # one mesh: every copy has it
 
 
 def test_swap_refuses_projects_with_different_objects(tmp: LocalPath) -> None:
@@ -217,12 +235,7 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     assert "settings kept" in put_3mf(new, project)
     assert is_slicer_project(project)
-    assert close(read_mesh_from_project(project).size(), (4, 4, 4))
-
-
-def read_mesh_from_project(project: LocalPath) -> Mesh:
-    (obj,) = _find_mesh_objects(read_package(project).contents)
-    return obj.mesh
+    assert close(read_mesh(project).size(), (4, 4, 4))
 
 
 # ---------------------------------------------------------------- not a zip
@@ -297,6 +310,15 @@ def test_swap_mesh_scrubs_source_paths(tmp: LocalPath) -> None:
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=MAC_SOURCE)
     swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
     assert private_paths(project) == []
+
+
+def test_swap_mesh_without_scrub_keeps_source_paths(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=MAC_SOURCE)
+    swap_mesh(project, box((0, 0, 0), (2, 2, 2)), scrub=False)
+    assert private_paths(project) == [f"Metadata/model_settings.config: {MAC_SOURCE}"]
+    assert 'key="source_offset_z" value="1"' in _entries(project)["Metadata/model_settings.config"].decode()
+    assert close(read_mesh(project).size(), (2, 2, 2))
 
 
 def test_accepts_pathlib_and_str_paths(tmp: LocalPath) -> None:

@@ -15,7 +15,7 @@ also moved so that its lowest point stays on the same height (on the bed).
 
 Creality/Orca also record the absolute path of every imported file (`source_file` in
 Metadata/model_settings.config). Those paths name local folders and must not be published, so
-`scrub_paths` (and every `swap_mesh`) cuts them down to the bare file name.
+`scrub_paths` (and `swap_mesh`, unless `scrub=False`) cuts them down to the bare file name.
 """
 
 from __future__ import annotations
@@ -82,15 +82,15 @@ def _scale(a: Vec, k: float) -> Vec:
 
 
 def read_mesh(path: PathLike) -> Mesh:
-    """Reads the single mesh of an STL or of a plain 3MF (e.g. written by OpenSCAD)."""
+    """Reads the single mesh of an STL or a 3MF: a plain one (e.g. written by OpenSCAD), or a slicer
+    project whose objects all have that same mesh (copies), in its local coordinates."""
     suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
         return read_stl(path)
     if suffix == ".3mf":
-        contents = read_package(path).contents
-        meshes = [m for _, m, _ in _mesh_objects(contents[_root_model_name(contents)])]
-        if len(meshes) != 1:
-            raise ThreeMFError(f"{path}: expected 1 mesh object, found {len(meshes)}")
+        meshes = [o.mesh for o in _find_mesh_objects(read_package(path).contents)]
+        if not meshes or any(m != meshes[0] for m in meshes[1:]):
+            raise ThreeMFError(f"{path}: expected 1 mesh object (or identical copies), found {len(meshes)}")
         return meshes[0]
     raise ThreeMFError(f"{path}: not an .stl or .3mf")
 
@@ -326,31 +326,46 @@ def _update_source_offsets(config_text: str, center: Vec) -> str:
     return config_text
 
 
-def swap_mesh(project: PathLike, new: Mesh) -> SwapReport:
-    """Replaces the mesh of every object in a slicer project with `new`, keeping everything else."""
-    package = read_package(project)
-    contents = package.contents
-    objects = _find_mesh_objects(contents)
+def _check_same_shape(objects: list[_MeshObject]) -> Vec:
+    """The bounding box size shared by `objects`. ThreeMFError if there are none, or they differ."""
     if not objects:
-        raise ThreeMFError(f"{project}: no mesh objects")
+        raise ThreeMFError("no mesh objects")
     sizes = [o.mesh.size() for o in objects]
     if any(max(abs(a - b) for a, b in zip(s, sizes[0])) > SAME_SIZE_TOLERANCE for s in sizes[1:]):
         raise ThreeMFError(
-            f"{project}: has {len(objects)} objects of different shapes; "
+            f"has {len(objects)} objects of different shapes; "
             "can't tell which one to replace. Re-import the STL in the slicer instead."
         )
+    return sizes[0]
 
+
+def _swapped_entries(package: Package, objects: list[_MeshObject], new: Mesh) -> dict[str, str]:
+    """The new texts of the model files of `objects` with their mesh replaced by `new` (fitted),
+    and of model_settings.config (if any) with source_offset_* set to the centre of `new`."""
     texts: dict[str, str] = {}
     for obj in objects:
-        text = texts.get(obj.file, contents[obj.file].decode("utf-8"))
-        vertices = fit_mesh(obj.mesh, new, obj.world)
-        texts[obj.file] = _replace_object_mesh(text, obj.id, vertices, new.triangles)
+        text = texts.get(obj.file, package.contents[obj.file].decode("utf-8"))
+        texts[obj.file] = _replace_object_mesh(text, obj.id, fit_mesh(obj.mesh, new, obj.world), new.triangles)
     model_settings = package.text(MODEL_SETTINGS)
     if model_settings is not None:
-        texts[MODEL_SETTINGS], _ = _scrub_source_files(_update_source_offsets(model_settings, new.center()))
+        texts[MODEL_SETTINGS] = _update_source_offsets(model_settings, new.center())
+    return texts
 
+
+def swap_mesh(project: PathLike, new: Mesh, *, scrub: bool = True) -> SwapReport:
+    """Replaces the mesh of every object in a slicer project with `new`, keeping everything else
+    (but, if `scrub`, cutting the `source_file` paths to bare file names like `scrub_paths`)."""
+    package = read_package(project)
+    objects = _find_mesh_objects(package.contents)
+    try:
+        old_size = _check_same_shape(objects)
+        texts = _swapped_entries(package, objects, new)
+    except ThreeMFError as e:
+        raise ThreeMFError(f"{project}: {e}") from e
+    if scrub:
+        texts, _ = _scrubbed_entries(package, texts)
     write_package(project, package, texts)
-    return SwapReport(len(objects), sizes[0], new.size(), py_.some(objects, lambda o: o.painted))
+    return SwapReport(len(objects), old_size, new.size(), py_.some(objects, lambda o: o.painted))
 
 
 # ---------------------------------------------------------------- private paths
@@ -367,6 +382,16 @@ def _scrub_source_files(config_text: str) -> tuple[str, int]:
         return match.group(1) + name + match.group(3)
 
     return SOURCE_FILE_RE.sub(bare, config_text), changed
+
+
+def _scrubbed_entries(package: Package, texts: Mapping[str, str]) -> tuple[dict[str, str], int]:
+    """`texts` (new entry texts of `package`) plus model_settings.config with its `source_file`
+    paths cut to file names, if any was; and how many were."""
+    model_settings = texts.get(MODEL_SETTINGS, package.text(MODEL_SETTINGS))
+    if model_settings is None:
+        return dict(texts), 0
+    scrubbed, changed = _scrub_source_files(model_settings)
+    return ({**texts, MODEL_SETTINGS: scrubbed} if changed else dict(texts)), changed
 
 
 def private_paths(path: PathLike) -> list[str]:
@@ -386,12 +411,9 @@ def scrub_paths(path: PathLike) -> int:
     """Replaces the absolute `source_file` paths of a slicer project by bare file names, keeping
     every other byte. Returns how many were replaced (0: the file is left untouched)."""
     package = read_package(path)
-    model_settings = package.text(MODEL_SETTINGS)
-    if model_settings is None:
-        return 0
-    text, changed = _scrub_source_files(model_settings)
+    texts, changed = _scrubbed_entries(package, {})
     if changed:
-        write_package(path, package, {MODEL_SETTINGS: text})
+        write_package(path, package, texts)
     return changed
 
 
