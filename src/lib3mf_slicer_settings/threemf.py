@@ -88,7 +88,7 @@ def read_mesh(path: PathLike) -> Mesh:
     if suffix == ".stl":
         return read_stl(path)
     if suffix == ".3mf":
-        meshes = [o.mesh for o in _find_mesh_objects(read_package(path).contents)]
+        meshes = [o.mesh for o in read_project_objects(path)]
         if not meshes or any(m != meshes[0] for m in meshes[1:]):
             raise ThreeMFError(f"{path}: expected 1 mesh object (or identical copies), found {len(meshes)}")
         return meshes[0]
@@ -253,6 +253,13 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
                 world = items[oid]
             objects.append(_MeshObject(name, oid, mesh, painted, world))
     return objects
+
+
+def read_project_objects(path: PathLike) -> list[_MeshObject]:
+    """The mesh objects of the 3MF at `path` (a plain one or a slicer project), following the
+    components to the model files they reference: each with its mesh in local coordinates, and
+    the transform that places it on the plate."""
+    return _find_mesh_objects(read_package(path).contents)
 
 
 def _has_slicer_config(package: Package) -> bool:

@@ -9,19 +9,18 @@ from pathlib import Path
 import pytest
 from plumbum.path.local import LocalPath
 
-from lib3mf_slicer_settings._zip import read_package
 from lib3mf_slicer_settings.testing import PROJECT_SETTINGS, binary_stl, box, creality_project, plain_3mf
 from lib3mf_slicer_settings.threemf import (
     Affine,
     Mesh,
     ThreeMFError,
     Vec,
-    _find_mesh_objects,
     fit_mesh,
     is_slicer_project,
     private_paths,
     put_3mf,
     read_mesh,
+    read_project_objects,
     scrub_paths,
     swap_mesh,
 )
@@ -133,7 +132,7 @@ def test_slicer_project_detection(tmp: LocalPath) -> None:
 
 def test_finds_world_transform_through_component(tmp: LocalPath) -> None:
     creality_project(tmp / "proj.3mf", [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=130, y=130, z=1))])
-    (obj,) = _find_mesh_objects(read_package(tmp / "proj.3mf").contents)
+    (obj,) = read_project_objects(tmp / "proj.3mf")
     assert obj.file == "3D/Objects/object_1.model"
     assert obj.world.apply((0, 0, -1)) == (130, 130, 0)
 
@@ -186,7 +185,7 @@ def test_swap_mesh_keeps_everything_but_the_mesh(tmp: LocalPath) -> None:
     assert 'key="source_offset_z" value="30"' in settings
     assert 'key="source_offset_x" value="-33"' in settings
 
-    (obj,) = _find_mesh_objects(read_package(project).contents)
+    (obj,) = read_project_objects(project)
     assert close(obj.mesh.size(), (76, 37.35, 60))
     assert close(obj.mesh.center()[:2] + (0.0,), (0, 0, 0))
     assert math.isclose(min(obj.world.apply(v)[2] for v in obj.mesh.vertices), 0, abs_tol=1e-6)
