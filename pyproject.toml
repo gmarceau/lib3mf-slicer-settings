@@ -1,0 +1,38 @@
+[project]
+name = "lib3mf-slicer-settings"
+version = "0.1.0"
+description = "Edit slicer 3MF projects (Creality Print, OrcaSlicer, Bambu Studio) without losing their print settings"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Guillaume Marceau" }]
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["3mf", "3d-printing", "slicer", "orcaslicer", "creality-print", "bambu-studio"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/gmarceau/lib3mf-slicer-settings"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.13"]
+build-backend = "uv_build"
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

@@ -1,0 +1,417 @@
+"""Edit slicer 3MF projects without losing their settings.
+
+Two kinds of 3MF:
+  * plain meshes, e.g. written by OpenSCAD (no print settings), and
+  * slicer projects saved by Creality Print / Orca / Bambu Studio / PrusaSlicer, which add print
+    settings (Metadata/*.config), plate thumbnails, and their own object layout.
+
+A slicer project is never overwritten. Instead `swap_mesh` replaces only the triangles of its
+object(s) and leaves every other byte alone (settings, placement on the plate, thumbnails).
+3MF libraries (lib3mf, trimesh) drop the slicer metadata, so this edits the zip with zipfile + re.
+
+Creality/Orca/Bambu store each object's mesh centred on its bounding box, with the placement on
+the plate in separate transforms. The new mesh is centred the same way. If its size changed, it is
+also moved so that its lowest point stays on the same height (on the bed).
+
+Creality/Orca also record the absolute path of every imported file (`source_file` in
+Metadata/model_settings.config). Those paths name local folders and must not be published, so
+`scrub_paths` (and every `swap_mesh`) cuts them down to the bare file name.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import struct
+import xml.etree.ElementTree as ET
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PathLike = str | os.PathLike[str]
+Vec = tuple[float, float, float]
+Tri = tuple[int, int, int]
+
+CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+SLICER_CONFIGS = ("Metadata/project_settings.config", "Metadata/Slic3r_PE.config")
+MODEL_SETTINGS = "Metadata/model_settings.config"
+DEFAULT_ROOT_MODEL = "3D/3dmodel.model"
+SOURCE_FILE_RE = re.compile(r'(key="source_file"\s+value=")([^"]*)(")')
+# Absolute paths of macOS, Linux and Windows home folders / drives.
+ABSOLUTE_PATH_RE = re.compile(r'(?:/Users/|/home/|\b[A-Za-z]:\\)[^"<>\r\n]*')
+SAME_SIZE_TOLERANCE = 0.01  # mm
+
+
+class ThreeMFError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- meshes
+
+
+@dataclass(frozen=True)
+class Mesh:
+    vertices: list[Vec]
+    triangles: list[Tri]
+
+    def bbox(self) -> tuple[Vec, Vec]:
+        if not self.vertices:
+            raise ThreeMFError("empty mesh")
+        xs, ys, zs = zip(*self.vertices)
+        return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
+
+    def center(self) -> Vec:
+        lo, hi = self.bbox()
+        return _scale(_add(lo, hi), 0.5)
+
+    def size(self) -> Vec:
+        lo, hi = self.bbox()
+        return _sub(hi, lo)
+
+
+def _add(a: Vec, b: Vec) -> Vec:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _sub(a: Vec, b: Vec) -> Vec:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _scale(a: Vec, k: float) -> Vec:
+    return (a[0] * k, a[1] * k, a[2] * k)
+
+
+def read_mesh(path: PathLike) -> Mesh:
+    """Reads the single mesh of an STL or of a plain 3MF (e.g. written by OpenSCAD)."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".stl":
+        return read_stl(path)
+    if suffix == ".3mf":
+        with zipfile.ZipFile(path) as z:
+            root = _root_model_name(z)
+            meshes = [m for _, m, _ in _mesh_objects(z.read(root))]
+        if len(meshes) != 1:
+            raise ThreeMFError(f"{path}: expected 1 mesh object, found {len(meshes)}")
+        return meshes[0]
+    raise ThreeMFError(f"{path}: not an .stl or .3mf")
+
+
+def read_stl(path: PathLike) -> Mesh:
+    data = Path(path).read_bytes()
+    index: dict[Vec, int] = {}
+    vertices: list[Vec] = []
+    triangles: list[Tri] = []
+
+    def vid(v: Vec) -> int:
+        if v not in index:
+            index[v] = len(vertices)
+            vertices.append(v)
+        return index[v]
+
+    count = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else -1
+    if count >= 0 and len(data) == 84 + 50 * count:  # binary
+        for i in range(count):
+            f = struct.unpack_from("<12f", data, 84 + 50 * i)  # normal, then 3 vertices
+            a: Vec = (f[3], f[4], f[5])
+            b: Vec = (f[6], f[7], f[8])
+            c: Vec = (f[9], f[10], f[11])
+            triangles.append((vid(a), vid(b), vid(c)))
+    else:  # ASCII
+        coords = re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)
+        pts = [(float(x), float(y), float(z)) for x, y, z in coords]
+        for i in range(0, len(pts) - 2, 3):
+            triangles.append((vid(pts[i]), vid(pts[i + 1]), vid(pts[i + 2])))
+    return Mesh(vertices, triangles)
+
+
+# ---------------------------------------------------------------- transforms
+
+# A 3MF transform "m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32" maps a point (row vector)
+# p -> p . L + t, with L = rows (m00 m01 m02), (m10 ...), (m20 ...) and t = (m30 m31 m32).
+
+
+@dataclass(frozen=True)
+class Affine:
+    m: tuple[float, ...] = (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+
+    @staticmethod
+    def parse(text: str | None) -> Affine:
+        if not text:
+            return Affine()
+        values = tuple(float(x) for x in text.split())
+        if len(values) != 12:
+            raise ThreeMFError(f"bad transform {text!r}")
+        return Affine(values)
+
+    def apply(self, p: Vec) -> Vec:
+        m = self.m
+        return (
+            p[0] * m[0] + p[1] * m[3] + p[2] * m[6] + m[9],
+            p[0] * m[1] + p[1] * m[4] + p[2] * m[7] + m[10],
+            p[0] * m[2] + p[1] * m[5] + p[2] * m[8] + m[11],
+        )
+
+    def then(self, outer: Affine) -> Affine:
+        """The transform that applies self first, then outer."""
+        o = outer.apply((0.0, 0.0, 0.0))
+        rows = [_sub(outer.apply(self._linear_row(i)), o) for i in range(3)]
+        t = outer.apply(self.apply((0.0, 0.0, 0.0)))
+        return Affine((*rows[0], *rows[1], *rows[2], *t))
+
+    def _linear_row(self, i: int) -> Vec:
+        return (self.m[3 * i], self.m[3 * i + 1], self.m[3 * i + 2])
+
+    def solve_linear(self, world_delta: Vec) -> Vec:
+        """The local displacement d with d . L == world_delta."""
+        (a, b, c), (d, e, f), (g, h, i) = (self._linear_row(r) for r in range(3))
+        det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        if abs(det) < 1e-12:
+            raise ThreeMFError("singular transform")
+        # inverse of L (rows), then d = world_delta . L^-1
+        inv = (
+            (e * i - f * h, c * h - b * i, b * f - c * e),
+            (f * g - d * i, a * i - c * g, c * d - a * f),
+            (d * h - e * g, b * g - a * h, a * e - b * d),
+        )
+        x, y, z = world_delta
+        return (
+            (x * inv[0][0] + y * inv[1][0] + z * inv[2][0]) / det,
+            (x * inv[0][1] + y * inv[1][1] + z * inv[2][1]) / det,
+            (x * inv[0][2] + y * inv[1][2] + z * inv[2][2]) / det,
+        )
+
+
+# ---------------------------------------------------------------- project structure
+
+
+def _q(tag: str, ns: str = CORE_NS) -> str:
+    return f"{{{ns}}}{tag}"
+
+
+def _root_model_name(z: zipfile.ZipFile) -> str:
+    try:
+        rels = ET.fromstring(z.read("_rels/.rels"))
+    except KeyError:
+        return DEFAULT_ROOT_MODEL
+    for rel in rels.iter(_q("Relationship", REL_NS)):
+        if rel.get("Type", "").endswith("/3dmodel"):
+            return rel.get("Target", DEFAULT_ROOT_MODEL).lstrip("/")
+    return DEFAULT_ROOT_MODEL
+
+
+def _mesh_objects(model_xml: bytes) -> list[tuple[str, Mesh, bool]]:
+    """(object id, mesh, has per-triangle paint data) for every object of a model file with a mesh."""
+    found: list[tuple[str, Mesh, bool]] = []
+    for obj in ET.fromstring(model_xml).iter(_q("object")):
+        mesh = obj.find(_q("mesh"))
+        if mesh is None:
+            continue
+        vertices: list[Vec] = [
+            (float(v.get("x", 0)), float(v.get("y", 0)), float(v.get("z", 0)))
+            for v in mesh.iter(_q("vertex"))
+        ]
+        tris = list(mesh.iter(_q("triangle")))
+        triangles: list[Tri] = [(int(t.get("v1", 0)), int(t.get("v2", 0)), int(t.get("v3", 0))) for t in tris]
+        painted = any(set(t.attrib) - {"v1", "v2", "v3"} for t in tris)
+        found.append((obj.get("id", ""), Mesh(vertices, triangles), painted))
+    return found
+
+
+@dataclass
+class _MeshObject:
+    file: str
+    id: str
+    mesh: Mesh
+    painted: bool
+    world: Affine = field(default_factory=Affine)
+
+
+def _find_mesh_objects(z: zipfile.ZipFile) -> list[_MeshObject]:
+    root_name = _root_model_name(z)
+    root = ET.fromstring(z.read(root_name))
+    items = {i.get("objectid", ""): Affine.parse(i.get("transform")) for i in root.iter(_q("item"))}
+    # (file, child object id) -> (parent object id, component transform)
+    parents: dict[tuple[str, str], tuple[str, Affine]] = {}
+    for obj in root.iter(_q("object")):
+        for comp in obj.iter(_q("component")):
+            path = comp.get(_q("path", PROD_NS), "/" + root_name).lstrip("/")
+            parents[(path, comp.get("objectid", ""))] = (obj.get("id", ""), Affine.parse(comp.get("transform")))
+
+    model_files = sorted({root_name, *(f for f, _ in parents)})
+    objects: list[_MeshObject] = []
+    for name in model_files:
+        for oid, mesh, painted in _mesh_objects(z.read(name)):
+            world = Affine()
+            key = (name, oid)
+            if key in parents:
+                parent_id, comp_t = parents[key]
+                world = comp_t.then(items.get(parent_id, Affine()))
+            elif name == root_name and oid in items:
+                world = items[oid]
+            objects.append(_MeshObject(name, oid, mesh, painted, world))
+    return objects
+
+
+def is_slicer_project(path: PathLike) -> bool:
+    if not Path(path).exists():
+        return False
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+    return any(c in names for c in SLICER_CONFIGS)
+
+
+# ---------------------------------------------------------------- mesh swap
+
+
+@dataclass(frozen=True)
+class SwapReport:
+    objects: int
+    old_size: Vec
+    new_size: Vec
+    dropped_paint: bool
+
+
+def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> list[Vec]:
+    """New vertices in the old object's coordinates: same centre, and same lowest world Z."""
+    shift = _sub(old.center(), new.center())
+    moved = [_add(v, shift) for v in new.vertices]
+    old_min_z = min(world.apply(v)[2] for v in old.vertices)
+    new_min_z = min(world.apply(v)[2] for v in moved)
+    lift = world.solve_linear((0.0, 0.0, old_min_z - new_min_z))
+    return [_add(v, lift) for v in moved]
+
+
+def _fmt(x: float) -> str:
+    text = f"{x:.9g}"
+    return "0" if text == "-0" else text
+
+
+def _mesh_xml(vertices: list[Vec], triangles: list[Tri], indent: str) -> str:
+    i1, i2 = indent + " ", indent + "  "
+    lines = [f"<mesh>", f"{i1}<vertices>"]
+    lines += [f'{i2}<vertex x="{_fmt(x)}" y="{_fmt(y)}" z="{_fmt(z)}"/>' for x, y, z in vertices]
+    lines += [f"{i1}</vertices>", f"{i1}<triangles>"]
+    lines += [f'{i2}<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in triangles]
+    lines += [f"{i1}</triangles>", f"{indent}</mesh>"]
+    return "\n".join(lines)
+
+
+def _replace_object_mesh(model_text: str, object_id: str, vertices: list[Vec], triangles: list[Tri]) -> str:
+    obj_re = re.compile(r'<object\b[^>]*\bid="' + re.escape(object_id) + r'"[^>]*>.*?</object>', re.DOTALL)
+    match = obj_re.search(model_text)
+    if match is None:
+        raise ThreeMFError(f"object {object_id} not found")
+    obj_text = match.group(0)
+    mesh_re = re.compile(r"([ \t]*)<mesh>.*?</mesh>", re.DOTALL)
+    mesh_match = mesh_re.search(obj_text)
+    if mesh_match is None:
+        raise ThreeMFError(f"object {object_id} has no <mesh>")
+    indent = mesh_match.group(1)
+    new_obj = (
+        obj_text[: mesh_match.start()] + indent + _mesh_xml(vertices, triangles, indent) + obj_text[mesh_match.end() :]
+    )
+    return model_text[: match.start()] + new_obj + model_text[match.end() :]
+
+
+def _update_source_offsets(config_text: str, center: Vec) -> str:
+    for axis, value in zip("xyz", center):
+        config_text = re.sub(
+            rf'(key="source_offset_{axis}"\s+value=")[^"]*(")', rf"\g<1>{_fmt(value)}\g<2>", config_text
+        )
+    return config_text
+
+
+def swap_mesh(project: PathLike, new: Mesh) -> SwapReport:
+    """Replaces the mesh of every object in a slicer project with `new`, keeping everything else."""
+    with zipfile.ZipFile(project) as z:
+        infos = z.infolist()
+        contents = {i.filename: z.read(i.filename) for i in infos}
+        objects = _find_mesh_objects(z)
+    if not objects:
+        raise ThreeMFError(f"{project}: no mesh objects")
+    sizes = [o.mesh.size() for o in objects]
+    if any(max(abs(a - b) for a, b in zip(s, sizes[0])) > SAME_SIZE_TOLERANCE for s in sizes[1:]):
+        raise ThreeMFError(
+            f"{project}: has {len(objects)} objects of different shapes; "
+            "can't tell which one to replace. Re-import the STL in the slicer instead."
+        )
+
+    texts: dict[str, str] = {}
+    for obj in objects:
+        text = texts.get(obj.file, contents[obj.file].decode("utf-8"))
+        vertices = fit_mesh(obj.mesh, new, obj.world)
+        texts[obj.file] = _replace_object_mesh(text, obj.id, vertices, new.triangles)
+    if MODEL_SETTINGS in contents:
+        settings = _update_source_offsets(contents[MODEL_SETTINGS].decode("utf-8"), new.center())
+        texts[MODEL_SETTINGS], _ = _scrub_source_files(settings)
+
+    _rewrite_zip(project, infos, contents, texts)
+    return SwapReport(len(objects), sizes[0], new.size(), any(o.painted for o in objects))
+
+
+def _rewrite_zip(path: PathLike, infos: list[zipfile.ZipInfo], contents: dict[str, bytes], texts: dict[str, str]) -> None:
+    """Writes the zip back with the same entries in the same order, replacing those in `texts`."""
+    tmp = Path(os.fspath(path) + ".tmp")
+    with zipfile.ZipFile(tmp, "w") as out:
+        for info in infos:
+            data = texts[info.filename].encode("utf-8") if info.filename in texts else contents[info.filename]
+            out.writestr(info, data)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- private paths
+
+
+def _scrub_source_files(config_text: str) -> tuple[str, int]:
+    """Cuts every `source_file` value down to its file name. Returns the text and how many changed."""
+    changed = 0
+
+    def bare(match: re.Match[str]) -> str:
+        nonlocal changed
+        name = match.group(2).replace("\\", "/").rsplit("/", 1)[-1]
+        changed += name != match.group(2)
+        return match.group(1) + name + match.group(3)
+
+    return SOURCE_FILE_RE.sub(bare, config_text), changed
+
+
+def private_paths(path: PathLike) -> list[str]:
+    """The absolute local paths found in the text entries of a 3MF, as "entry: path".
+    Entries that are not UTF-8 text (thumbnails, pictures, ...) are skipped."""
+    found: list[str] = []
+    with zipfile.ZipFile(path) as z:
+        for name in z.namelist():
+            try:
+                text = z.read(name).decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            found += [f"{name}: {match}" for match in sorted(set(ABSOLUTE_PATH_RE.findall(text)))]
+    return found
+
+
+def scrub_paths(path: PathLike) -> int:
+    """Replaces the absolute `source_file` paths of a slicer project by bare file names, keeping
+    every other byte. Returns how many were replaced (0: the file is left untouched)."""
+    with zipfile.ZipFile(path) as z:
+        infos = z.infolist()
+        contents = {i.filename: z.read(i.filename) for i in infos}
+    if MODEL_SETTINGS not in contents:
+        return 0
+    text, changed = _scrub_source_files(contents[MODEL_SETTINGS].decode("utf-8"))
+    if changed:
+        _rewrite_zip(path, infos, contents, {MODEL_SETTINGS: text})
+    return changed
+
+
+def put_3mf(new_3mf: PathLike, dst: PathLike, label: str | None = None) -> str:
+    """Installs a freshly generated plain 3MF at dst. Slicer projects keep their settings."""
+    shown = label if label is not None else Path(dst).name
+    if is_slicer_project(dst):
+        report = swap_mesh(dst, read_mesh(new_3mf))
+        note = " (per-triangle painting was dropped)" if report.dropped_paint else ""
+        return f"updated the mesh inside slicer project {shown}, settings kept{note}"
+    shutil.copyfile(new_3mf, dst)
+    return f"wrote {shown}"
