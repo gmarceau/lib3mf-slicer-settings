@@ -3,10 +3,10 @@ Creality Print / OrcaSlicer saves), plus box meshes and binary STLs."""
 
 from __future__ import annotations
 
-import json
 import struct
 import zipfile
 from collections.abc import Iterable
+from .settings import dump_project_settings
 from .threemf import Mesh, PathLike, Tri, Vec, as_path
 
 MODEL_HEAD = (
@@ -46,7 +46,7 @@ def creality_settings(filaments: int = 1) -> dict[str, str | list[str]]:
 
 def settings_json(settings: dict[str, str | list[str]]) -> str:
     """Formatted like Creality Print / Orca write it: 4-space indent, trailing newline."""
-    return json.dumps(settings, indent=4, ensure_ascii=False) + "\n"
+    return dump_project_settings(settings)
 
 
 def box(lo: Vec, hi: Vec) -> Mesh:

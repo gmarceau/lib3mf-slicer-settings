@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import difflib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import pydash as py_
@@ -104,27 +104,26 @@ def _mark_changed(config: dict[str, object], keys: list[str]) -> list[str]:
     return unclassified
 
 
-def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]) -> SettingsReport:
-    """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "sparse_infill_density": "40%",
-    "layer_height": 0.2}. Keys are the slicer's own names; they must already be in the project (a
-    typo is an error, nothing is written), except the preset links in RESERVED_KEYS, which are
-    refused. A single value given for a per-extruder/filament list is
-    used for every entry. Every other entry of the 3MF keeps its exact bytes; the file is not
-    rewritten if nothing changes."""
-    package, original, config = _load(project)
-    reserved = [k for k in settings if k in RESERVED_KEYS]
+def _check_keys(config: Mapping[str, object], keys: Iterable[str]) -> None:
+    """Raises ThreeMFError if a key is reserved (RESERVED_KEYS) or not in `config` (with the
+    closest known key as a hint)."""
+    keys = list(keys)
+    reserved = [k for k in keys if k in RESERVED_KEYS]
     if reserved:
-        raise ThreeMFError(
-            f"{project}: reserved setting(s), they link the project to its presets: {', '.join(reserved)}"
-        )
-    unknown = [k for k in settings if k not in config]
+        raise ThreeMFError(f"reserved setting(s), they link the project to its presets: {', '.join(reserved)}")
+    unknown = [k for k in keys if k not in config]
     if unknown:
         hints = []
         for key in unknown:
             close = difflib.get_close_matches(key, list(config), n=1)
             hints.append(f"{key} (did you mean {close[0]}?)" if close else key)
-        raise ThreeMFError(f"{project}: unknown setting(s): {', '.join(hints)}")
+        raise ThreeMFError(f"unknown setting(s): {', '.join(hints)}")
 
+
+def _update_config(config: dict[str, object], settings: Mapping[str, SettingValue]) -> SettingsReport:
+    """Stores `settings` in `config` (in place, keys already checked) and marks the changed keys in
+    different_settings_to_system. A bad value shape raises ThreeMFError, possibly after `config`
+    was partly updated."""
     changed: dict[str, tuple[Stored, Stored]] = {}
     for key, value in settings.items():
         old = config[key]
@@ -134,8 +133,29 @@ def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]
             config[key] = new
     if not changed:
         return SettingsReport()
+    return SettingsReport(changed, _mark_changed(config, list(changed)))
 
-    unclassified = _mark_changed(config, list(changed))
-    text = json.dumps(config, indent=4, ensure_ascii=False) + ("\n" if original.endswith("\n") else "")
-    write_package(project, package, {PROJECT_SETTINGS: text})
-    return SettingsReport(changed, unclassified)
+
+def dump_project_settings(config: Mapping[str, object], trailing_newline: bool = True) -> str:
+    """`config` as JSON formatted like Creality Print / Orca write project_settings.config:
+    4-space indent, non-ASCII kept, optional trailing newline."""
+    return json.dumps(config, indent=4, ensure_ascii=False) + ("\n" if trailing_newline else "")
+
+
+def apply_print_settings(project: PathLike, settings: Mapping[str, SettingValue]) -> SettingsReport:
+    """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "sparse_infill_density": "40%",
+    "layer_height": 0.2}. Keys are the slicer's own names; they must already be in the project (a
+    typo is an error, nothing is written), except the preset links in RESERVED_KEYS, which are
+    refused. A single value given for a per-extruder/filament list is
+    used for every entry. Every other entry of the 3MF keeps its exact bytes; the file is not
+    rewritten if nothing changes."""
+    package, original, config = _load(project)
+    try:
+        _check_keys(config, settings)
+    except ThreeMFError as e:
+        raise ThreeMFError(f"{project}: {e}") from e
+    report = _update_config(config, settings)
+    if report.changed:
+        text = dump_project_settings(config, trailing_newline=original.endswith("\n"))
+        write_package(project, package, {PROJECT_SETTINGS: text})
+    return report

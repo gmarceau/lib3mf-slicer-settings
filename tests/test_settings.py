@@ -8,9 +8,9 @@ from typing import Any
 import pytest
 from plumbum.path.local import LocalPath
 
-from lib3mf_slicer_settings import ThreeMFError, apply_print_settings, read_print_settings
+from lib3mf_slicer_settings import SettingsReport, SettingValue, ThreeMFError, apply_print_settings, read_print_settings
 from lib3mf_slicer_settings.section import Section
-from lib3mf_slicer_settings.settings import RESERVED_KEYS
+from lib3mf_slicer_settings.settings import RESERVED_KEYS, _check_keys, _update_config, dump_project_settings
 from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
 
 SETTINGS = "Metadata/project_settings.config"
@@ -66,69 +66,102 @@ def test_sets_scalars_and_lists_and_keeps_everything_else(tmp: LocalPath) -> Non
     assert after[SETTINGS].decode() == settings_json(settings)  # Creality's formatting
 
 
-def test_marks_changed_keys_in_the_right_preset_slot(tmp: LocalPath) -> None:
-    path = project(tmp, filaments=2)
-    apply_print_settings(path, {"wall_loops": 5, "fan_max_speed": 50, "retraction_length": 1.2, "skirt_loops": 1})
-    process, filament_1, filament_2, printer = stored(path)["different_settings_to_system"]
-    assert process == "skirt_loops;sparse_infill_pattern;wall_loops"  # existing keys kept, no duplicates
-    assert filament_1 == filament_2 == "fan_max_speed"
-    assert printer == "retraction_length"
-    assert stored(path)["fan_max_speed"] == ["50", "50"]
+def config(filaments: int = 1) -> dict[str, object]:
+    return dict(creality_settings(filaments))
 
 
-def test_reports_keys_it_cannot_classify(tmp: LocalPath) -> None:
-    path = project(tmp)
-    report = apply_print_settings(path, {"unknown_to_the_profiles": 1})
+def test_marks_changed_keys_in_the_right_preset_slot() -> None:
+    settings = config(filaments=2)
+    _update_config(settings, {"wall_loops": 5, "fan_max_speed": 50, "retraction_length": 1.2, "skirt_loops": 1})
+    assert settings["different_settings_to_system"] == [
+        "skirt_loops;sparse_infill_pattern;wall_loops",  # existing keys kept, no duplicates
+        "fan_max_speed",
+        "fan_max_speed",
+        "retraction_length",
+    ]
+    assert settings["fan_max_speed"] == ["50", "50"]
+
+
+def test_reports_keys_it_cannot_classify() -> None:
+    settings = config()
+    report = _update_config(settings, {"unknown_to_the_profiles": 1})
     assert report.unclassified == ["unknown_to_the_profiles"]
-    assert stored(path)["unknown_to_the_profiles"] == "1"
+    assert settings["unknown_to_the_profiles"] == "1"
 
 
-def test_formats_values_like_the_slicer(tmp: LocalPath) -> None:
-    path = project(tmp, filaments=2)
-    apply_print_settings(path, {"enable_support": True, "layer_height": 0.12000000001, "fan_max_speed": [40, 60.0]})
-    settings = stored(path)
+def test_formats_values_like_the_slicer() -> None:
+    settings = config(filaments=2)
+    _update_config(settings, {"enable_support": True, "layer_height": 0.12000000001, "fan_max_speed": [40, 60.0]})
     assert settings["enable_support"] == "1"
     assert settings["layer_height"] == "0.12"
     assert settings["fan_max_speed"] == ["40", "60"]
 
 
-def test_unknown_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
-    path = project(tmp)
-    before = entries(path)
-    with pytest.raises(ThreeMFError, match=r"wall_loop \(did you mean wall_loops\?\)"):
-        apply_print_settings(path, {"layer_height": 0.2, "wall_loop": 5})
-    assert entries(path) == before
+def test_unknown_keys_are_an_error_with_a_hint() -> None:
+    with pytest.raises(ThreeMFError, match=r"^unknown setting\(s\): wall_loop \(did you mean wall_loops\?\), zzz$"):
+        _check_keys(config(), ["layer_height", "wall_loop", "zzz"])
 
 
 @pytest.mark.parametrize("key", sorted(RESERVED_KEYS))
-def test_reserved_keys_are_an_error_and_nothing_is_written(tmp: LocalPath, key: str) -> None:
-    path = project(tmp)
-    before = entries(path)
-    with pytest.raises(ThreeMFError, match=rf"reserved setting\(s\).*: {key}\b"):
-        apply_print_settings(path, {"wall_loops": 5, key: "x"})
-    assert entries(path) == before
+def test_reserved_keys_are_an_error(key: str) -> None:
+    with pytest.raises(ThreeMFError, match=rf"reserved setting\(s\).*: {key}$"):
+        _check_keys(config(), ["wall_loops", key])
 
 
-def test_empty_list_in_the_project_is_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
-    path = tmp / "proj.3mf"
-    settings = creality_settings()
-    settings["extra_list"] = []
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings_json(settings))
-    before = entries(path)
+def test_empty_list_in_the_project_is_an_error() -> None:
+    settings = {**config(), "extra_list": []}
     with pytest.raises(ThreeMFError, match=r"extra_list.*empty list.*nothing to fill"):
-        apply_print_settings(path, {"wall_loops": 5, "extra_list": 1})
-    assert entries(path) == before
+        _update_config(settings, {"extra_list": 1})
 
 
 @pytest.mark.parametrize(
     ("settings", "message"),
     [({"fan_max_speed": [1, 2]}, "expected 1 values"), ({"wall_loops": [1, 2]}, "single value")],
 )
-def test_value_shape_must_match(tmp: LocalPath, settings: dict[str, object], message: str) -> None:
+def test_value_shape_must_match(settings: dict[str, SettingValue], message: str) -> None:
+    with pytest.raises(ThreeMFError, match=message):
+        _update_config(config(), settings)
+
+
+def test_no_change_reports_nothing() -> None:
+    settings = config()
+    report = _update_config(settings, {"wall_loops": 2, "sparse_infill_density": "15%", "outer_wall_speed": 200})
+    assert report == SettingsReport() and settings == config()
+
+
+def test_configs_without_the_preset_list_still_work() -> None:
+    settings: dict[str, object] = {"layer_height": "0.2", "wall_loops": "5"}
+    report = _update_config(settings, {"wall_loops": 3})
+    assert report.changed == {"wall_loops": ("5", "3")} and report.unclassified == []
+    assert settings == {"layer_height": "0.2", "wall_loops": "3"}
+
+
+def test_dump_project_settings() -> None:
+    assert dump_project_settings({"a": "é", "b": ["1"]}) == '{\n    "a": "é",\n    "b": [\n        "1"\n    ]\n}\n'
+    assert dump_project_settings({"a": "1"}, trailing_newline=False) == '{\n    "a": "1"\n}'
+
+
+def test_unknown_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
     path = project(tmp)
     before = entries(path)
-    with pytest.raises(ThreeMFError, match=message):
-        apply_print_settings(path, settings)  # type: ignore[arg-type]
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: unknown setting\(s\): wall_loop \(did you"):
+        apply_print_settings(path, {"layer_height": 0.2, "wall_loop": 5})
+    assert entries(path) == before
+
+
+def test_reserved_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
+    path = project(tmp)
+    before = entries(path)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: reserved setting\(s\).*: print_settings_id$"):
+        apply_print_settings(path, {"wall_loops": 5, "print_settings_id": "x"})
+    assert entries(path) == before
+
+
+def test_bad_value_is_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
+    path = project(tmp)
+    before = entries(path)
+    with pytest.raises(ThreeMFError, match="single value"):
+        apply_print_settings(path, {"layer_height": 0.2, "wall_loops": [1, 2]})
     assert entries(path) == before
 
 
@@ -139,12 +172,12 @@ def test_no_change_leaves_the_file_untouched(tmp: LocalPath) -> None:
     assert report.changed == {} and path.stat().st_mtime_ns == stamp
 
 
-def test_projects_without_the_preset_list_still_work(tmp: LocalPath) -> None:
+def test_keeps_a_missing_trailing_newline(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)])  # {"layer_height": "0.2", "wall_loops": "5"}
     report = apply_print_settings(path, {"wall_loops": 3})
-    assert report.changed == {"wall_loops": ("5", "3")} and report.unclassified == []
-    assert "different_settings_to_system" not in stored(path)
+    assert report.changed == {"wall_loops": ("5", "3")}
+    assert entries(path)[SETTINGS].decode() == dump_project_settings(stored(path), trailing_newline=False)
 
 
 def test_read_print_settings(tmp: LocalPath) -> None:
