@@ -25,15 +25,23 @@ OUT = local.path(__file__).dirname.dirname / "src" / "lib3mf_slicer_settings" / 
 
 
 def profile_keys(profiles: LocalPath, section: str) -> set[str]:
+    """Keys of the profiles of type `section` that sit in a `section` folder at any depth under a vendor folder.
+
+    Profiles of other types (e.g. "machine_model" in machine/) and unreadable files are skipped.
+    """
+
+    def in_section(path: LocalPath) -> bool:
+        return path.suffix == ".json" and section in list(path.relative_to(profiles))[1:-1]
+
     keys: set[str] = set()
-    for path in profiles.walk(filter=lambda p: p.suffix == ".json" and p.dirname.name == section):
+    for path in profiles.walk(filter=in_section):
         raw = path.read(encoding="utf-8")
         text: str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         try:
             data = json.loads(text)
         except ValueError:
             continue
-        if isinstance(data, dict):
+        if isinstance(data, dict) and data.get("type") == section:
             keys |= set(data) - PROFILE_META
     return keys
 
@@ -48,8 +56,20 @@ def app_name(profiles: LocalPath) -> str:
     return f"{info.get('CFBundleName', profiles.dirname.dirname.dirname.stem)} {info.get('CFBundleShortVersionString', '')}".strip()
 
 
+def ambiguous_keys(found: dict[str, set[str]]) -> set[str]:
+    """Keys that occur in more than one kind of profile."""
+    return {k for s in found for k in found[s] if sum(k in found[o] for o in found) > 1}
+
+
+def counts(found: dict[str, set[str]]) -> dict[str, int]:
+    """Number of keys per kind that end up in sections.py (ambiguous ones excluded)."""
+    ambiguous = ambiguous_keys(found)
+    return {section: len(keys - ambiguous) for section, keys in found.items()}
+
+
 def render(found: dict[str, set[str]], source: str) -> str:
-    ambiguous = {k for s in found for k in found[s] if sum(k in found[o] for o in found) > 1}
+    """The text of sections.py for the keys `found` per kind, read from `source`."""
+    ambiguous = ambiguous_keys(found)
     lines = [
         '"""Which keys of Metadata/project_settings.config are process, filament or printer settings.',
         "",
@@ -60,7 +80,7 @@ def render(found: dict[str, set[str]], source: str) -> str:
     ]
     for section, name in SECTIONS.items():
         lines.append(f"{name}: frozenset[str] = frozenset({{")
-        lines += [f'    "{k}",' for k in sorted(found[section] - ambiguous)]
+        lines += [f"    {k!r}," for k in sorted(found[section] - ambiguous)]
         lines += ["})", ""]
     return "\n".join(lines)
 
@@ -78,7 +98,7 @@ class GenSections(cli.Application):
             print(f"error: no process/filament/machine profiles under {root}", file=sys.stderr)
             return 1
         OUT.write(render(found, "the profiles bundled with " + app_name(root)), encoding="utf-8")
-        print(f"wrote {OUT.name}: " + ", ".join(f"{len(v)} {k}" for k, v in found.items()))
+        print(f"wrote {OUT.name}: " + ", ".join(f"{n} {k}" for k, n in counts(found).items()))
         return 0
 
 
