@@ -62,6 +62,8 @@ def box(lo: Vec, hi: Vec) -> Mesh:
 
 
 def mesh_xml(mesh: Mesh, object_id: str = "1", paint: bool = False) -> str:
+    """The `<object>` XML of `mesh` as the fake projects embed it, with an extra paint attribute
+    on its triangles when `paint`."""
     verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in mesh.vertices)
     extra = ' paint_supports="4"' if paint else ""
     tris = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"{extra}/>' for a, b, c in mesh.triangles)
@@ -72,6 +74,7 @@ def mesh_xml(mesh: Mesh, object_id: str = "1", paint: bool = False) -> str:
 
 
 def write_zip(path: StrPath, entries: dict[str, str | bytes]) -> None:
+    """Writes a zip with the given entries, in order (str encoded as UTF-8)."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in entries.items():
             z.writestr(name, data)
@@ -127,6 +130,7 @@ def creality_project(
 
 
 def binary_stl(path: StrPath, mesh: Mesh) -> None:
+    """Writes `mesh` as a binary STL (zero normal, 80-byte header)."""
     data = bytearray(b"\0" * 80) + struct.pack("<I", len(mesh.triangles))
     for a, b, c in mesh.triangles:
         data += struct.pack("<12fH", 0, 0, 0, *mesh.vertices[a], *mesh.vertices[b], *mesh.vertices[c], 0)

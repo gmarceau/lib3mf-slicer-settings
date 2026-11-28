@@ -53,6 +53,8 @@ class Change:
 
 @dataclass(frozen=True)
 class SettingsReport:
+    """What apply_print_settings changed in a project's print settings."""
+
     changes: Mapping[str, Change] = field(default_factory=dict)
     """The keys that changed, and how: the new value, its section, whether the slicer will show
     it as changed from the preset."""

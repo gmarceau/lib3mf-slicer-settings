@@ -33,7 +33,9 @@ from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, SLICER_CONFIGS, Package, r
 from .common import StrPath, ThreeMFError, as_path, format_number
 
 Vec = tuple[float, float, float]
+"""A point or vector (x, y, z), in mm."""
 Tri = tuple[int, int, int]
+"""A triangle: the indices of its 3 vertices into `Mesh.vertices`."""
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
@@ -49,20 +51,25 @@ SAME_SIZE_TOLERANCE = 0.01  # mm
 
 @dataclass(frozen=True)
 class Mesh:
+    """A triangle mesh: vertices shared by the triangles, in mm."""
+
     vertices: list[Vec]
     triangles: list[Tri]
 
     def bbox(self) -> tuple[Vec, Vec]:
+        """The (lowest corner, highest corner) of the axis-aligned bounding box. ThreeMFError when empty."""
         if not self.vertices:
             raise ThreeMFError("empty mesh")
         xs, ys, zs = zip(*self.vertices)
         return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
 
     def center(self) -> Vec:
+        """The middle of the bounding box."""
         lo, hi = self.bbox()
         return _scale(_add(lo, hi), 0.5)
 
     def size(self) -> Vec:
+        """The bounding box size (x, y, z)."""
         lo, hi = self.bbox()
         return _sub(hi, lo)
 
@@ -94,6 +101,9 @@ def read_mesh(path: StrPath) -> Mesh:
 
 
 def read_stl(path: StrPath) -> Mesh:
+    """Reads a binary or ASCII STL, deduplicating the vertices its triangles share. A file is read
+    as binary when its length is exactly 84 + 50 triangles as declared at byte 80, or bigger only
+    by trailing padding, unless it starts like an ASCII one ("solid")."""
     raw = as_path(path).read(mode="rb")
     data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
     index: dict[Vec, int] = {}
@@ -128,16 +138,19 @@ def read_stl(path: StrPath) -> Mesh:
 
 # ---------------------------------------------------------------- transforms
 
-# A 3MF transform "m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32" maps a point (row vector)
-# p -> p . L + t, with L = rows (m00 m01 m02), (m10 ...), (m20 ...) and t = (m30 m31 m32).
-
 
 @dataclass(frozen=True)
 class Affine:
+    """A 3MF transform, its 12 numbers "m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32". It maps a
+    point (row vector) p -> p . L + t, with L the rows (m00 m01 m02), (m10 ...), (m20 ...) and
+    t = (m30 m31 m32)."""
+
     m: tuple[float, ...] = (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
 
     @staticmethod
     def parse(text: str | None) -> Affine:
+        """The transform of a model-file `transform` attribute (absent or empty: identity).
+        ThreeMFError when it doesn't hold 12 numbers."""
         if not text:
             return Affine()
         values = tuple(float(x) for x in text.split())
@@ -146,6 +159,7 @@ class Affine:
         return Affine(values)
 
     def apply(self, p: Vec) -> Vec:
+        """The image of the point `p`."""
         m = self.m
         return (
             p[0] * m[0] + p[1] * m[3] + p[2] * m[6] + m[9],
@@ -302,10 +316,17 @@ def is_slicer_project(path: StrPath) -> bool:
 
 @dataclass(frozen=True)
 class SwapReport:
+    """What swap_mesh changed, as data to word the outcome with."""
+
     objects: int
+    """How many objects had their mesh replaced."""
     old_size: Vec
+    """The bounding-box size the replaced meshes shared."""
     new_size: Vec
+    """The bounding-box size of the new mesh."""
     dropped_paint: bool
+    """Whether a replaced mesh carried per-triangle paint data (supports, seams, colours), which
+    the new mesh does not keep."""
 
 
 def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> list[Vec]:
