@@ -221,7 +221,7 @@ def profile_keys(profiles: Path, section: Section) -> set[str]:
     keys: set[str] = set()
     for path in profiles.rglob("*.json"):
         parts = path.relative_to(profiles).parts
-        if len(parts) < 3 or folder not in parts[:-1]:  # top-level <vendor>.json stays out
+        if folder not in parts[1:-1]:  # below the vendor folder; top-level <vendor>.json stays out
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))

@@ -45,7 +45,7 @@ class Change:
     """The value now stored, in the slicer's own format."""
     section: Section | None
     """The section the key belongs to (process, filament or printer), or None when the key is not
-    in the section table (sections.py's baseline)."""
+    in sections.py's table (its baseline, plus the installed slicer's profiles when found)."""
     marked: bool
     """Whether the key is listed in different_settings_to_system as changed from the preset:
     False when the project keeps no such list, or when the key's section isn't known."""
