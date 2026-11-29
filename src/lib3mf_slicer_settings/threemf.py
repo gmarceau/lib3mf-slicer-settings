@@ -2,8 +2,8 @@
 
 Two kinds of 3MF:
   * plain meshes, e.g. written by OpenSCAD (no print settings), and
-  * slicer projects saved by Creality Print / Orca / Bambu Studio / PrusaSlicer, which add print
-    settings (Metadata/*.config), plate thumbnails, and their own object layout.
+  * slicer projects saved by Creality Print / Orca / Bambu Studio, which add print settings
+    (Metadata/project_settings.config), plate thumbnails, and their own object layout.
 
 A slicer project is edited in place, not rebuilt: `swap_mesh` replaces only the triangles of its
 object(s) — plus the `source_offset_*` records of model_settings.config, set to the new mesh's
@@ -34,7 +34,7 @@ from typing import NamedTuple
 
 import pydash as py_
 
-from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, SLICER_CONFIGS, Package, read_package, write_package
+from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, PROJECT_SETTINGS, Package, read_package, write_package
 from .common import StrPath, ThreeMFError, as_path, format_number, text_patches
 
 Vec = tuple[float, float, float]
@@ -519,18 +519,30 @@ def read_project_objects(path: StrPath) -> list[MeshObject]:
         raise ThreeMFError(f"{path}: {e}") from e
 
 
-def _has_slicer_config(package: Package) -> bool:
-    return any(c in package.contents for c in SLICER_CONFIGS)
+def _slicer_package(path: StrPath, *, strict: bool = False) -> Package | None:
+    """The package read from `path` when it is a slicer project — its zip holds
+    Metadata/project_settings.config, the entry the supported slicers keep their settings in, the
+    one rule settings.py's _parse applies before reading them — and None otherwise. The one
+    detection is_slicer_project and put_3mf share: the predicate is `is not None`, and put_3mf
+    swaps the package it was handed instead of reading `path` a second time. A missing `path` is
+    not a slicer project (None); a `path` that exists but cannot be read as a zip is a
+    ThreeMFError when `strict` — put_3mf must refuse it rather than silently overwrite the file
+    with a fresh copy — and None otherwise, is_slicer_project just answering False."""
+    if not as_path(path).exists():
+        return None
+    try:
+        package = read_package(path)
+    except ThreeMFError:
+        if strict:
+            raise
+        return None
+    return package if PROJECT_SETTINGS in package.contents else None
 
 
 def is_slicer_project(path: StrPath) -> bool:
-    """Whether `path` is a 3MF saved by a slicer (False if it is missing or not a zip)."""
-    if not as_path(path).exists():
-        return False
-    try:
-        return _has_slicer_config(read_package(path))
-    except ThreeMFError:
-        return False
+    """Whether `path` is a 3MF saved by a slicer, i.e. it carries Metadata/project_settings.config
+    (False if the file is missing, is not a zip, or is a plain 3MF without settings)."""
+    return _slicer_package(path) is not None
 
 
 # ---------------------------------------------------------------- mesh swap
@@ -702,6 +714,25 @@ def _render_swaps(package: Package, plan: _SwapPlan) -> dict[str, str]:
     return texts
 
 
+def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool = True) -> SwapReport:
+    """The whole swap, minus the read: the plan for `new` over the mesh objects of `package`,
+    rendered, scrubbed, and written back to `project` in place. swap_mesh reads `project` and
+    calls this; put_3mf hands it the package its slicer detection already read, so dst is read
+    once per write, not twice. ThreeMFError, named with `project`, when the plan cannot be
+    computed (no mesh objects, objects of different shapes, placements differing by more than an
+    XY shift) or rendered (a model file or model_settings.config that is not UTF-8)."""
+    try:
+        plan = _swap_plan(_find_mesh_objects(package.contents), new)
+        texts = _render_swaps(package, plan)
+    except ThreeMFError as e:
+        raise ThreeMFError(f"{project}: {e}") from e
+    if scrub:
+        scrubbed, _ = _scrubbed_entries(package, texts)
+        texts = {**texts, **scrubbed}
+    write_package(project, package, texts)
+    return plan.report
+
+
 def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     """Replaces the mesh of every object of the slicer project at `project` with `new`, and writes
     the file in place: the settings, plate placement and thumbnails are kept, and the
@@ -713,17 +744,7 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     mesh can't serve them — re-import the STL in the slicer instead), or a model file to change is
     not UTF-8 text. Unless `scrub` is False, its absolute paths are cut to bare file names, like
     `scrub_paths`."""
-    package = read_package(project)
-    try:
-        plan = _swap_plan(_find_mesh_objects(package.contents), new)
-        texts = _render_swaps(package, plan)
-    except ThreeMFError as e:
-        raise ThreeMFError(f"{project}: {e}") from e
-    if scrub:
-        scrubbed, _ = _scrubbed_entries(package, texts)
-        texts = {**texts, **scrubbed}
-    write_package(project, package, texts)
-    return plan.report
+    return _swap_package(project, read_package(project), new, scrub=scrub)
 
 
 # ---------------------------------------------------------------- private paths
@@ -795,8 +816,10 @@ def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
     """Writes the 3MF `new_3mf` to `dst`. When `dst` is an existing slicer project, only its mesh
     is swapped in place (swap_mesh, settings kept) and its SwapReport is returned; otherwise `dst`
     is replaced by a fresh copy of `new_3mf` and None is returned. A `dst` that exists but isn't a
-    zip is a ThreeMFError, and is left untouched."""
-    if as_path(dst).exists() and _has_slicer_config(read_package(dst)):
-        return swap_mesh(dst, read_mesh(new_3mf))
+    zip is a ThreeMFError, and is left untouched. dst is read once: the package the slicer
+    detection read is the one swapped, not a second read's."""
+    package = _slicer_package(dst, strict=True)
+    if package is not None:
+        return _swap_package(dst, package, read_mesh(new_3mf))
     as_path(new_3mf).copy(as_path(dst), override=True)
     return None

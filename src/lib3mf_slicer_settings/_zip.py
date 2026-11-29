@@ -16,7 +16,6 @@ from .common import StrPath, ThreeMFError, as_path
 
 PROJECT_SETTINGS = "Metadata/project_settings.config"
 MODEL_SETTINGS = "Metadata/model_settings.config"
-SLICER_CONFIGS = (PROJECT_SETTINGS, "Metadata/Slic3r_PE.config")
 DEFAULT_ROOT_MODEL = "3D/3dmodel.model"
 
 

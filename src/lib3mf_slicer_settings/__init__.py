@@ -1,4 +1,4 @@
-"""Edit slicer 3MF projects (Creality Print, OrcaSlicer, Bambu Studio, PrusaSlicer) without losing
+"""Edit slicer 3MF projects (Creality Print, OrcaSlicer, Bambu Studio) without losing
 their print settings, plate layout or thumbnails."""
 
 from .common import StrPath, ThreeMFError

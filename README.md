@@ -1,6 +1,6 @@
 # lib3mf-slicer-settings
 
-Edit the 3MF projects saved by slicers (Creality Print, OrcaSlicer, Bambu Studio, PrusaSlicer)
+Edit the 3MF projects saved by slicers (Creality Print, OrcaSlicer, Bambu Studio)
 from Python **without losing their print settings, plate layout or thumbnails**.
 
 General 3MF libraries (lib3mf, trimesh) read and write the geometry. When they write a file,
