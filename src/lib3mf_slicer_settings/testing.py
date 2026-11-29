@@ -65,8 +65,9 @@ def box(lo: Vec, hi: Vec) -> Mesh:
 
 def mesh_xml(mesh: Mesh, object_id: str = "1", paint: bool = False) -> str:
     """The `<object>` XML of `mesh` as the fake projects embed it, with an extra paint attribute
-    on its triangles when `paint`. Deliberately NOT the dialect `_mesh_xml` writes (that one is
-    compact, with raw floats): the splice must survive XML the library itself never writes."""
+    on its triangles when `paint`. Deliberately NOT the dialect `_mesh_xml` writes (this one is
+    compact, with raw floats; that one writes one element per line, its numbers formatted): the
+    splice must survive XML the library itself never writes."""
     verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in mesh.vertices)
     extra = ' paint_supports="4"' if paint else ""
     tris = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"{extra}/>' for a, b, c in mesh.triangles)

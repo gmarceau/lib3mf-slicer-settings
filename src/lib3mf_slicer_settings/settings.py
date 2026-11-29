@@ -56,9 +56,7 @@ class SettingsReport:
     """What apply_print_settings changed in a project's print settings."""
 
     changes: Mapping[str, Change] = field(default_factory=dict)
-    """The keys that changed, and what happened to each: the old and new values (as stored in the
-    file), the section (process, filament or printer) the key belongs to (None when the generated
-    section table doesn't know it), and whether it is now marked as changed from the preset."""
+    """The keys that changed: key -> Change."""
 
     @property
     def changed(self) -> dict[str, tuple[Stored, Stored]]:

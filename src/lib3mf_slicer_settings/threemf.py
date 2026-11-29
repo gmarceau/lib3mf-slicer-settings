@@ -5,7 +5,7 @@ Two kinds of 3MF:
   * slicer projects saved by Creality Print / Orca / Bambu Studio, which add print settings
     (Metadata/project_settings.config), plate thumbnails, and their own object layout.
 
-A slicer project is edited in place, not rebuilt: `swap_mesh` replaces only the triangles of its
+A slicer project is edited in place, not rebuilt: `swap_mesh` replaces only the meshes of its
 object(s) — plus the `source_offset_*` records of model_settings.config, set to the new mesh's
 centre — leaving the print settings, the placement on the plate and the thumbnails byte for byte.
 3MF libraries (lib3mf, trimesh) drop the slicer metadata, so this edits the zip's entries in place:
@@ -59,7 +59,9 @@ class Mesh:
     """A triangle mesh: vertices shared by the triangles, in mm."""
 
     vertices: list[Vec]
+    """The mesh's points, in mm."""
     triangles: list[Tri]
+    """The mesh's triangles, as indices into `vertices`."""
 
     def bbox(self) -> tuple[Vec, Vec]:
         """The (lowest corner, highest corner) of the axis-aligned bounding box. ThreeMFError when empty."""
@@ -93,7 +95,9 @@ def _scale(a: Vec, k: float) -> Vec:
 
 def read_mesh(path: StrPath) -> Mesh:
     """Reads the single mesh of an STL or a 3MF: a plain one (e.g. written by OpenSCAD), or a slicer
-    project whose objects all have that same mesh (copies), in its local coordinates."""
+    project whose objects all have that same mesh (copies), in its local coordinates. ThreeMFError
+    when the suffix is neither .stl nor .3mf, the 3MF has no mesh object, or its objects don't
+    all share one mesh."""
     suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
         return read_stl(path)
@@ -724,16 +728,18 @@ def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool 
 
 
 def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
-    """Replaces the mesh of every object of the slicer project at `project` with `new`, and writes
-    the file in place: the settings, plate placement and thumbnails are kept, and the
-    `source_offset_*` records of model_settings.config are set to the new mesh's centre. Copies
-    of one object (several build items or components for it) share the fitted mesh, and count one
-    each in the report. Raises ThreeMFError when the project has no mesh objects, its objects
-    don't share one bounding-box size (within SAME_SIZE_TOLERANCE), the placements of one object
-    differ by more than an XY shift (a copy at another height, or rotated or scaled: one fitted
-    mesh can't serve them — re-import the STL in the slicer instead), or a model file to change is
-    not UTF-8 text. Unless `scrub` is False, its absolute paths are cut to bare file names, like
-    `scrub_paths`."""
+    """Replaces the mesh of every object of the 3MF at `project` — a slicer project or a plain
+    one — with `new`, and writes the file in place: the settings, plate placement and thumbnails
+    are kept, and the `source_offset_*` records of model_settings.config, when the file has
+    them, are set to the new mesh's centre. `new` is fitted to each object the way the slicers
+    fit theirs: centred on the old mesh's bounding-box centre, then lifted so its lowest point
+    keeps the old lowest world Z (on the bed). Copies of one object (several build items or
+    components for it) share the fitted mesh, and count one each in the report. Raises
+    ThreeMFError when the 3MF has no mesh objects, its objects don't share one bounding-box
+    size (within SAME_SIZE_TOLERANCE), the placements of one object differ by more than an XY
+    shift (a copy at another height, or rotated or scaled: one fitted mesh can't serve them —
+    re-import the STL in the slicer instead), or a model file to change is not UTF-8 text.
+    Unless `scrub` is False, its absolute paths are cut to bare file names, like `scrub_paths`."""
     return _swap_package(project, read_package(project), new, scrub=scrub)
 
 
@@ -804,10 +810,12 @@ def scrub_paths(path: StrPath) -> int:
 
 def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
     """Writes the 3MF `new_3mf` to `dst`. When `dst` is an existing slicer project, only its mesh
-    is swapped in place (swap_mesh, settings kept) and its SwapReport is returned; otherwise `dst`
-    is replaced by a fresh copy of `new_3mf` and None is returned. A `dst` that exists but isn't a
-    zip is a ThreeMFError, and is left untouched. dst is read once: the package the slicer
-    detection read is the one swapped, not a second read's."""
+    is swapped in place (swap_mesh, settings kept) and its SwapReport is returned; `new_3mf` is
+    read for the swap (read_mesh), so it must be an STL or 3MF holding one mesh (or identical
+    copies). Otherwise `dst` is replaced by a fresh copy of `new_3mf` — its bytes verbatim, not
+    validated — and None is returned. A `dst` that exists but isn't a zip is a ThreeMFError, and
+    is left untouched. `dst` is read once: the package the slicer detection read is the one
+    swapped, not a second read's."""
     package = _slicer_package(dst, strict=True)
     if package is not None:
         return _swap_package(dst, package, read_mesh(new_3mf))

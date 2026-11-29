@@ -261,18 +261,21 @@ def test_keeps_the_files_own_formatting(tmp: LocalPath) -> None:
     assert zip_entries(path)[SETTINGS].decode() == '{"layer_height": "0.2", "wall_loops": "3"}'
 
 
-def test_rewrites_only_the_changed_values_not_the_formatting(tmp: LocalPath) -> None:
+@pytest.mark.parametrize("space", ["", " "], ids=["no-space", "space-before-colon"])
+def test_rewrites_only_the_changed_values_not_the_formatting(tmp: LocalPath, space: str) -> None:
     path = tmp / "proj.3mf"
     original = (
-        '{\r\n  "layer_height": "0.2",\r\n  "wall_loops": "5",\r\n  "fan_max_speed": ["90"],\r\n'
-        '  "different_settings_to_system": ["", "", ""]\r\n}'
+        f'{{\r\n  "layer_height"{space}: "0.2",\r\n  "wall_loops"{space}: "5",\r\n'
+        f'  "fan_max_speed"{space}: ["90"],\r\n  "different_settings_to_system"{space}: ["", "", ""]\r\n}}'
     )
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
     report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": [30]})
-    # 2-space indent, CRLF, no trailing newline: everything but the changed values is kept as is
+    # 2-space indent, CRLF, no trailing newline, a space before the colon or none: everything but
+    # the changed values is kept as is
     assert zip_entries(path)[SETTINGS].decode() == (
-        '{\r\n  "layer_height": "0.2",\r\n  "wall_loops": "3",\r\n  "fan_max_speed": ["30"],\r\n'
-        '  "different_settings_to_system": ["wall_loops", "fan_max_speed", ""]\r\n}'
+        f'{{\r\n  "layer_height"{space}: "0.2",\r\n  "wall_loops"{space}: "3",\r\n'
+        f'  "fan_max_speed"{space}: ["30"],\r\n  "different_settings_to_system"{space}: '
+        f'["wall_loops", "fan_max_speed", ""]\r\n}}'
     )
     assert report.changes["fan_max_speed"] == Change(["90"], ["30"], Section.FILAMENT, True)
 
