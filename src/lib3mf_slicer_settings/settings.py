@@ -149,11 +149,25 @@ def read_print_settings(project: StrPath) -> dict[str, Stored]:
 class ChangedFromPreset:
     """The keys the user changed from the selected presets, as the slicer keeps them in
     different_settings_to_system: one ';'-joined string for the process, one per filament, then
-    one for the printer."""
+    one for the printer. Construction validates the slots (ValueError), so every instance
+    round-trips: add() has a slot to mark for each section, and to_slots() writes a list parse()
+    accepts."""
 
     process: str
     filaments: list[str]
     printer: str
+
+    def __post_init__(self) -> None:
+        if not self.filaments:
+            raise ValueError(
+                "ChangedFromPreset needs at least one filament slot: add() would mark nothing for "
+                "Section.FILAMENT, and to_slots() would write a list parse() rejects"
+            )
+        if not all(isinstance(s, str) for s in (self.process, *self.filaments, self.printer)):
+            raise ValueError(
+                "ChangedFromPreset slots must all be strings: to_slots() would write a list "
+                "parse() rejects"
+            )
 
     @classmethod
     def parse(cls, slots: Stored | None) -> ChangedFromPreset | None:

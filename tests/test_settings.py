@@ -112,6 +112,36 @@ def test_changed_from_preset_parse_rejects_unusable_slots(slots: Stored | None) 
     assert ChangedFromPreset.parse(slots) is None
 
 
+@pytest.mark.parametrize(
+    ("process", "filaments", "printer", "message"),
+    [
+        ("skirt_loops", [], "retraction_length", "at least one filament slot"),
+        ("skirt_loops", ["fan_max_speed", 3], "retraction_length", "must all be strings"),
+    ],
+)
+def test_changed_from_preset_construction_rejects_invalid_states(
+    process: str, filaments: list[str], printer: str, message: str
+) -> None:
+    # an empty filament list would make add(FILAMENT) silently mark nothing while _mark_changed
+    # still reports marked=True, and to_slots() would write a list parse() itself rejects — the
+    # next apply would silently stop marking
+    with pytest.raises(ValueError, match=message):
+        ChangedFromPreset(process, filaments, printer)
+
+
+def test_changed_from_preset_round_trips_through_to_slots_and_parse() -> None:
+    preset = ChangedFromPreset.parse(["skirt_loops", "", "retraction_length"])
+    assert preset is not None
+    preset.add("wall_loops", Section.PROCESS)
+    preset.add("fan_max_speed", Section.FILAMENT)
+    out = preset.to_slots()
+    assert out == ["skirt_loops;wall_loops", "fan_max_speed", "retraction_length"]
+    # to_slots() writes a list parse() accepts (at least process + filaments + printer): the next
+    # apply keeps marking changed keys instead of silently stopping
+    again = ChangedFromPreset.parse(out)
+    assert again is not None and again.to_slots() == out
+
+
 def test_reports_keys_it_cannot_classify() -> None:
     updated, report = _update_config(config(), {"unknown_to_the_profiles": 1})
     assert report.unclassified == ["unknown_to_the_profiles"]
