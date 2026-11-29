@@ -116,10 +116,18 @@ def _validate(config: Mapping[str, object], project: StrPath) -> dict[str, Store
     return stored
 
 
-def _load(project: StrPath) -> tuple[Package, str, dict[str, Stored]]:
-    """The project's package, its settings text (kept for the rewrite) and the settings parsed and
-    validated to Stored."""
-    package = read_package(project)
+@dataclass(frozen=True)
+class ParsedSettings:
+    """A project's print settings as loaded: the raw text of Metadata/project_settings.config
+    (kept for the rewrite) and the same settings parsed and validated to Stored."""
+
+    text: str
+    config: dict[str, Stored]
+
+
+def _parse(package: Package, project: StrPath) -> ParsedSettings:
+    """The project's settings as loaded: the raw text (kept for the rewrite) and the settings
+    parsed and validated to Stored."""
     try:
         text = package.text(PROJECT_SETTINGS)
         parsed: object = json.loads(text) if text is not None else None
@@ -129,12 +137,12 @@ def _load(project: StrPath) -> tuple[Package, str, dict[str, Stored]]:
         raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
     if not isinstance(parsed, dict):
         raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not a JSON object")
-    return package, text, _validate(parsed, project)
+    return ParsedSettings(text, _validate(parsed, project))
 
 
 def read_print_settings(project: StrPath) -> dict[str, Stored]:
     """Every setting of the project, as stored (strings, or lists of strings)."""
-    return _load(project)[2]
+    return _parse(read_package(project), project).config
 
 
 @dataclass
@@ -175,13 +183,13 @@ def _joined(slot: str, key: str) -> str:
     return ";".join(py_.uniq([k for k in slot.split(";") if k] + [key]))
 
 
-def _mark_changed(config: dict[str, Stored], keys: Iterable[str]) -> dict[str, bool]:
-    """Marks `keys` as changed from the preset in different_settings_to_system, in the slot of
-    their section. Returns, per key, whether it was marked: False when the project has no preset
-    list to keep up to date, or the key's section isn't known."""
-    preset = ChangedFromPreset.parse(config.get(DIFFERENT_KEYS))
+def _mark_changed(slots: Stored | None, keys: Iterable[str]) -> tuple[list[str] | None, dict[str, bool]]:
+    """The different_settings_to_system slots with `keys` marked as changed from the preset, in
+    the slot of their section (None: the project has no preset list to keep up to date), and, per
+    key, whether it was marked: False when there is no list, or the key's section isn't known."""
+    preset = ChangedFromPreset.parse(slots)
     if preset is None:
-        return dict.fromkeys(keys, False)
+        return None, dict.fromkeys(keys, False)
     marked: dict[str, bool] = {}
     for key in keys:
         section = SECTION_OF.get(key)
@@ -190,8 +198,7 @@ def _mark_changed(config: dict[str, Stored], keys: Iterable[str]) -> dict[str, b
         else:
             preset.add(key, section)
             marked[key] = True
-    config[DIFFERENT_KEYS] = preset.to_slots()
-    return marked
+    return preset.to_slots(), marked
 
 
 def _check_keys(config: Mapping[str, Stored], keys: Iterable[str]) -> None:
@@ -210,21 +217,29 @@ def _check_keys(config: Mapping[str, Stored], keys: Iterable[str]) -> None:
         raise ThreeMFError(f"unknown setting(s): {', '.join(hints)}")
 
 
-def _update_config(config: dict[str, Stored], settings: Mapping[str, SettingValue]) -> SettingsReport:
-    """Stores `settings` in `config` (in place, keys already checked) and marks the changed keys
-    in different_settings_to_system. A bad value shape raises ThreeMFError, possibly after `config`
-    was partly updated."""
+def _update_config(
+    config: Mapping[str, Stored], settings: Mapping[str, SettingValue]
+) -> tuple[dict[str, Stored], SettingsReport]:
+    """`config` with `settings` stored in it (keys already checked), as a fresh dict, and the
+    report of what changed. Pure: every new value is computed first (a bad value shape raises
+    before anything is applied), then the edits and the changed keys' marking in
+    different_settings_to_system go into a fresh copy of `config` — the caller's dict is never
+    touched."""
     edits: dict[str, tuple[Stored, Stored]] = {}
     for key, value in settings.items():
         old = config[key]
         new = _new_value(key, old, value)
         if new != old:
             edits[key] = (old, new)
-            config[key] = new
+    updated = dict(config)
     if not edits:
-        return SettingsReport()
-    marked = _mark_changed(config, edits)
-    return SettingsReport(
+        return updated, SettingsReport()
+    for key, (_, new) in edits.items():
+        updated[key] = new
+    slots, marked = _mark_changed(config.get(DIFFERENT_KEYS), edits)
+    if slots is not None:
+        updated[DIFFERENT_KEYS] = slots
+    return updated, SettingsReport(
         {key: Change(old, new, SECTION_OF.get(key), marked[key]) for key, (old, new) in edits.items()}
     )
 
@@ -293,14 +308,15 @@ def apply_print_settings(project: StrPath, settings: Mapping[str, SettingValue])
     settings only the changed values are swapped in — unless the file is already written the
     slicers' way, which is regenerated byte for byte. Nothing is written when nothing changes, and
     a bad key, a bad value shape (list where one value is due, wrong length, empty list in the
-    project) or a non-slicer project is a ThreeMFError, also without writing."""
-    package, original, config = _load(project)
-    before = dict(config)  # what the file stores now, for the formatting check (values are only ever replaced, never edited)
+    project) or a non-slicer project is a ThreeMFError, also without writing; every error message
+    carries the project's path."""
+    package = read_package(project)
+    parsed = _parse(package, project)
     try:
-        _check_keys(config, settings)
+        _check_keys(parsed.config, settings)
+        updated, report = _update_config(parsed.config, settings)
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
-    report = _update_config(config, settings)
     if report.changes:
-        write_package(project, package, {PROJECT_SETTINGS: _rewritten(original, before, config)})
+        write_package(project, package, {PROJECT_SETTINGS: _rewritten(parsed.text, parsed.config, updated)})
     return report

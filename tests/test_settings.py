@@ -84,15 +84,16 @@ def config(filaments: int = 1) -> dict[str, Stored]:
 
 
 def test_marks_changed_keys_in_the_right_preset_slot() -> None:
-    settings = config(filaments=2)
-    _update_config(settings, {"wall_loops": 5, "fan_max_speed": 50, "retraction_length": 1.2, "skirt_loops": 1})
-    assert settings["different_settings_to_system"] == [
+    updated, _report = _update_config(
+        config(filaments=2), {"wall_loops": 5, "fan_max_speed": 50, "retraction_length": 1.2, "skirt_loops": 1}
+    )
+    assert updated["different_settings_to_system"] == [
         "skirt_loops;sparse_infill_pattern;wall_loops",  # existing keys kept, no duplicates
         "fan_max_speed",
         "fan_max_speed",
         "retraction_length",
     ]
-    assert settings["fan_max_speed"] == ["50", "50"]
+    assert updated["fan_max_speed"] == ["50", "50"]
 
 
 def test_changed_from_preset_parse_add_and_to_slots() -> None:
@@ -112,19 +113,19 @@ def test_changed_from_preset_parse_rejects_unusable_slots(slots: Stored | None) 
 
 
 def test_reports_keys_it_cannot_classify() -> None:
-    settings = config()
-    report = _update_config(settings, {"unknown_to_the_profiles": 1})
+    updated, report = _update_config(config(), {"unknown_to_the_profiles": 1})
     assert report.unclassified == ["unknown_to_the_profiles"]
     assert report.changes["unknown_to_the_profiles"] == Change("0", "1", None, False)
-    assert settings["unknown_to_the_profiles"] == "1"
+    assert updated["unknown_to_the_profiles"] == "1"
 
 
 def test_formats_values_like_the_slicer() -> None:
-    settings = config(filaments=2)
-    _update_config(settings, {"enable_support": True, "layer_height": 0.12000000001, "fan_max_speed": [40, 60.0]})
-    assert settings["enable_support"] == "1"
-    assert settings["layer_height"] == "0.12"
-    assert settings["fan_max_speed"] == ["40", "60"]
+    updated, _ = _update_config(
+        config(filaments=2), {"enable_support": True, "layer_height": 0.12000000001, "fan_max_speed": [40, 60.0]}
+    )
+    assert updated["enable_support"] == "1"
+    assert updated["layer_height"] == "0.12"
+    assert updated["fan_max_speed"] == ["40", "60"]
 
 
 def test_unknown_keys_are_an_error_with_a_hint() -> None:
@@ -144,6 +145,19 @@ def test_empty_list_in_the_project_is_an_error() -> None:
         _update_config(settings, {"extra_list": 1})
 
 
+def test_update_config_is_pure_no_partial_application() -> None:
+    settings: dict[str, Stored] = {**config(), "extra_list": []}
+    pristine: dict[str, Stored] = {**config(), "extra_list": []}
+    # wall_loops would apply, extra_list raises: nothing is applied, not even wall_loops
+    with pytest.raises(ThreeMFError, match="extra_list.*empty list"):
+        _update_config(settings, {"wall_loops": 5, "extra_list": 1})
+    assert settings == pristine
+    updated, report = _update_config(settings, {"wall_loops": 5})
+    assert updated is not settings and updated["wall_loops"] == "5"
+    assert report.changed == {"wall_loops": ("2", "5")}
+    assert settings == pristine  # the caller's dict is never touched, on error or on success
+
+
 @pytest.mark.parametrize(
     ("settings", "message"),
     [({"fan_max_speed": [1, 2]}, "expected 1 values"), ({"wall_loops": [1, 2]}, "single value")],
@@ -154,19 +168,23 @@ def test_value_shape_must_match(settings: dict[str, SettingValue], message: str)
 
 
 def test_no_change_reports_nothing() -> None:
-    settings = config()
-    report = _update_config(settings, {"wall_loops": 2, "sparse_infill_density": "15%", "outer_wall_speed": 200})
-    assert report == SettingsReport() and report.changes == {} and settings == config()
+    updated, report = _update_config(
+        config(), {"wall_loops": 2, "sparse_infill_density": "15%", "outer_wall_speed": 200}
+    )
+    assert report == SettingsReport() and report.changes == {} and updated == config()
 
 
 def test_configs_without_the_preset_list_still_work() -> None:
     settings: dict[str, Stored] = {"layer_height": "0.2", "wall_loops": "5"}
-    report = _update_config(settings, {"wall_loops": 3})
+    updated, report = _update_config(settings, {"wall_loops": 3})
     assert report.changed == {"wall_loops": ("5", "3")} and report.unclassified == []
     # the key is classified, but the project has no preset list to mark it in: not unclassified,
     # yet not marked either (what the coarse (changed, unclassified) report couldn't tell apart)
     assert report.changes["wall_loops"] == Change("5", "3", Section.PROCESS, False)
-    assert settings == {"layer_height": "0.2", "wall_loops": "3"}
+    assert updated == {"layer_height": "0.2", "wall_loops": "3"} and settings == {
+        "layer_height": "0.2",
+        "wall_loops": "5",
+    }
 
 
 def test_dump_project_settings() -> None:
@@ -193,7 +211,10 @@ def test_reserved_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> No
 def test_bad_value_is_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
     path = project(tmp)
     before = entries(path)
-    with pytest.raises(ThreeMFError, match="single value"):
+    # a value-shape error carries the project prefix, like every apply error
+    with pytest.raises(
+        ThreeMFError, match=rf"^{re.escape(str(path))}: wall_loops: takes a single value, got a list$"
+    ):
         apply_print_settings(path, {"layer_height": 0.2, "wall_loops": [1, 2]})
     assert entries(path) == before
 
