@@ -61,8 +61,17 @@ def read_package(path: StrPath) -> Package:
 def write_package(path: StrPath, package: Package, replace: Mapping[str, str]) -> None:
     """Writes `package` to `path` (which must exist), with the same entries in the same order,
     the text of those in `replace` swapped in. Keeps the zip comment and the file mode of `path`;
-    goes through a unique temp file next to it, removed on error."""
+    goes through a unique temp file next to it, removed on error. A replace key matching no entry,
+    or an entry of `package` with no content, is a ThreeMFError naming the bad keys, raised before
+    anything is written — a mismatched name can't silently drop a requested change."""
     dest = as_path(path)
+    entry_names = {info.filename for info in package.infos}
+    unmatched = sorted(set(replace) - entry_names)
+    if unmatched:
+        raise ThreeMFError(f"no zip entry to replace: {', '.join(unmatched)}")
+    missing = sorted(entry_names - set(package.contents))
+    if missing:
+        raise ThreeMFError(f"the package has no content for: {', '.join(missing)}")
     fd, name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".tmp", dir=dest.dirname)
     os.close(fd)
     tmp = local.path(name)

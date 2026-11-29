@@ -75,7 +75,29 @@ def test_write_package_failure_leaves_the_original_and_no_temp_file(tmp: LocalPa
     path = tmp / "p.3mf"
     package = _plain_zip(path)
     before = path.read(mode="rb")
-    with pytest.raises(KeyError):
+    with pytest.raises(ThreeMFError, match="the package has no content for: b.txt"):
         write_package(path, Package(package.infos, {"a.txt": b"a"}), {})  # "b.txt" has no content
     assert path.read(mode="rb") == before
     assert [p.name for p in tmp.list()] == ["p.3mf"]
+
+
+@pytest.mark.parametrize("key", ["A.txt", "/a.txt", "c.txt"])  # case, leading slash, wrong name
+def test_write_package_with_an_unmatched_replace_key_is_a_threemf_error(tmp: LocalPath, key: str) -> None:
+    path = tmp / "p.3mf"
+    package = _plain_zip(path)
+    before = path.read(mode="rb")
+    with pytest.raises(ThreeMFError, match=f"no zip entry to replace: {re.escape(key)}"):
+        write_package(path, package, {key: "new"})
+    assert path.read(mode="rb") == before
+    assert [p.name for p in tmp.list()] == ["p.3mf"]
+
+
+def test_write_package_round_trips_a_successful_replace(tmp: LocalPath) -> None:
+    path = tmp / "p.3mf"
+    package = _plain_zip(path, b"made by hand")
+
+    write_package(path, package, {"a.txt": "new", "b.txt": "newer"})
+
+    reread = read_package(path)
+    assert [i.filename for i in reread.infos] == ["a.txt", "b.txt"]
+    assert reread.contents == {"a.txt": b"new", "b.txt": b"newer"} and reread.comment == b"made by hand"
