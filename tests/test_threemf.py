@@ -12,18 +12,23 @@ from plumbum.path.local import LocalPath
 from lib3mf_slicer_settings.common import ThreeMFError
 from lib3mf_slicer_settings.testing import (
     MINIMAL_SETTINGS_JSON,
+    MODEL_HEAD,
     RELS,
     binary_stl,
     box,
+    compact_3mf,
     copies_project,
     creality_project,
+    mesh_xml,
     multi_item_project,
     nested_components_project,
     plain_3mf,
+    plain_3mf_text,
     shared_child_project,
     write_zip,
 )
 from lib3mf_slicer_settings.threemf import (
+    CORE_NS,
     Affine,
     Mesh,
     Vec,
@@ -274,10 +279,11 @@ def test_fit_mesh_centres_and_keeps_bed_contact() -> None:
     old = box((-5, -5, -5), (5, 5, 5))  # centred, placed with its bottom on z=0
     world = Affine.parse(IDENTITY_AT.format(x=100, y=100, z=5))
     new = box((20, 30, 0), (40, 34, 16))  # OpenSCAD coordinates, taller than the old one
-    fitted = Mesh(fit_mesh(old, new, world), new.triangles)
+    fitted = fit_mesh(old, new, world)
     assert close(fitted.center()[:2] + (0.0,), (0, 0, 0))
     assert math.isclose(min(world.apply(v)[2] for v in fitted.vertices), 0, abs_tol=1e-9)
     assert close(fitted.size(), (20, 4, 16))
+    assert fitted.triangles == new.triangles
 
 
 def test_fit_mesh_keeps_bed_contact_when_rotated() -> None:
@@ -285,7 +291,7 @@ def test_fit_mesh_keeps_bed_contact_when_rotated() -> None:
     world = Affine.parse(ROT_X_90.format(x=0, y=0, z=2))  # the old part's y axis points up
     new = box((0, 0, 0), (10, 10, 6))  # taller along y -> taller in world z
     fitted = fit_mesh(old, new, world)
-    assert math.isclose(min(world.apply(v)[2] for v in fitted), 0, abs_tol=1e-9)
+    assert math.isclose(min(world.apply(v)[2] for v in fitted.vertices), 0, abs_tol=1e-9)
 
 
 # ---------------------------------------------------------------- swapping
@@ -413,6 +419,162 @@ def test_swap_reports_dropped_paint(tmp: LocalPath) -> None:
     assert swap_mesh(project, box((0, 0, 0), (2, 2, 2))).dropped_paint
 
 
+# ---------------------------------------------------------------- splicing (anchored by the parse)
+
+# The output of the regex splicer these tests replaced, captured before its deletion: the span
+# splice must reproduce it byte for byte.
+GOLDEN_PROJECT_MODEL = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">
+ <resources>
+  <object id="1" type="model">
+   <mesh>
+    <vertices>
+     <vertex x="-38" y="-18.675" z="-28"/>
+     <vertex x="38" y="-18.675" z="-28"/>
+     <vertex x="-38" y="18.675" z="-28"/>
+     <vertex x="38" y="18.675" z="-28"/>
+     <vertex x="-38" y="-18.675" z="32"/>
+     <vertex x="38" y="-18.675" z="32"/>
+     <vertex x="-38" y="18.675" z="32"/>
+     <vertex x="38" y="18.675" z="32"/>
+    </vertices>
+    <triangles>
+     <triangle v1="0" v2="2" v3="1"/>
+     <triangle v1="1" v2="2" v3="3"/>
+     <triangle v1="4" v2="5" v3="6"/>
+     <triangle v1="5" v2="7" v3="6"/>
+     <triangle v1="0" v2="1" v3="4"/>
+     <triangle v1="1" v2="5" v3="4"/>
+     <triangle v1="2" v2="6" v3="3"/>
+     <triangle v1="3" v2="6" v3="7"/>
+     <triangle v1="0" v2="4" v3="2"/>
+     <triangle v1="2" v2="4" v3="6"/>
+     <triangle v1="1" v2="3" v3="5"/>
+     <triangle v1="3" v2="7" v3="5"/>
+    </triangles>
+   </mesh>
+  </object>
+ </resources>
+ <build/>
+</model>
+"""
+GOLDEN_MODEL_SETTINGS = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<config><object id="101"><part id="1">'
+    '<metadata key="source_offset_x" value="-33"/><metadata key="source_offset_y" value="5.575"/>'
+    '<metadata key="source_offset_z" value="30"/></part></object></config>'
+)
+GOLDEN_PLAIN_MODEL = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">
+ <resources>
+  <object id="1" type="model">
+   <mesh>
+    <vertices>
+     <vertex x="-1.5" y="0.5" z="0"/>
+     <vertex x="1.5" y="0.5" z="0"/>
+     <vertex x="-1.5" y="3.5" z="0"/>
+     <vertex x="1.5" y="3.5" z="0"/>
+     <vertex x="-1.5" y="0.5" z="3"/>
+     <vertex x="1.5" y="0.5" z="3"/>
+     <vertex x="-1.5" y="3.5" z="3"/>
+     <vertex x="1.5" y="3.5" z="3"/>
+    </vertices>
+    <triangles>
+     <triangle v1="0" v2="2" v3="1"/>
+     <triangle v1="1" v2="2" v3="3"/>
+     <triangle v1="4" v2="5" v3="6"/>
+     <triangle v1="5" v2="7" v3="6"/>
+     <triangle v1="0" v2="1" v3="4"/>
+     <triangle v1="1" v2="5" v3="4"/>
+     <triangle v1="2" v2="6" v3="3"/>
+     <triangle v1="3" v2="6" v3="7"/>
+     <triangle v1="0" v2="4" v3="2"/>
+     <triangle v1="2" v2="4" v3="6"/>
+     <triangle v1="1" v2="3" v3="5"/>
+     <triangle v1="3" v2="7" v3="5"/>
+    </triangles>
+   </mesh>
+  </object>
+ </resources>
+ <build><item objectid="1"/></build>
+</model>
+"""
+
+
+def test_swap_output_is_byte_identical_to_the_regex_splicer(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    old = box((-38, -18.675, -28), (38, 18.675, 28))
+    creality_project(project, [(old, IDENTITY_AT.format(x=130, y=130, z=28))], source_offset=(-33, 5.575, 28))
+    swap_mesh(project, box((-71, -13.1, 0), (5, 24.25, 60)))
+    assert _entries(project)["3D/Objects/object_1.model"].decode() == GOLDEN_PROJECT_MODEL
+    assert _entries(project)["Metadata/model_settings.config"].decode() == GOLDEN_MODEL_SETTINGS
+
+    plain = tmp / "plain.3mf"
+    plain_3mf(plain, box((-1, 0, 0), (1, 4, 6)))
+    swap_mesh(plain, box((0, 0, 0), (3, 3, 3)))
+    assert _entries(plain)["3D/3dmodel.model"].decode() == GOLDEN_PLAIN_MODEL
+
+
+def test_swap_splices_the_compact_dialect_it_never_writes(tmp: LocalPath) -> None:
+    path = tmp / "compact.3mf"
+    compact_3mf(path, box((-1, -1, -1), (1, 1, 1)))
+
+    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).objects == 1
+
+    model = _entries(path)["3D/3dmodel.model"].decode()
+    assert model.startswith(
+        f'<?xml version="1.0" encoding="UTF-8"?><model xmlns="{CORE_NS}">'
+        '<resources><object id="1" type="model">'
+    )  # everything before the mesh is untouched...
+    assert model.endswith("</object></resources><build><item objectid='1'/></build></model>")  # ...and after it
+    assert close(read_mesh(path).size(), (3, 3, 3))  # the new mesh is in, and the file still parses
+
+
+def test_swap_splices_single_quoted_attributes(tmp: LocalPath) -> None:
+    path = tmp / "quoted.3mf"
+    object_xml = mesh_xml(box((-1, -1, -1), (1, 1, 1))).replace('"', "'")  # the id the old regex never matched
+    plain_3mf_text(path, MODEL_HEAD + object_xml + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+
+    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).objects == 1
+    assert close(read_mesh(path).size(), (3, 3, 3))
+
+
+def test_swap_splices_only_core_namespace_objects(tmp: LocalPath) -> None:
+    alien = (
+        '  <object xmlns="http://example.com/not-3mf" id="1" type="model"><mesh><vertices>'
+        '<vertex x="9" y="9" z="9"/><vertex x="10" y="9" z="9"/><vertex x="9" y="10" z="9"/>'
+        "</vertices><triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles></mesh></object>\n"
+    )
+    path = tmp / "alien.3mf"
+    plain_3mf_text(
+        path, MODEL_HEAD + alien + mesh_xml(box((-1, -1, -1), (1, 1, 1))) + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n'
+    )
+
+    swap_mesh(path, box((0, 0, 0), (3, 3, 3)))
+
+    model = _entries(path)["3D/3dmodel.model"].decode()
+    assert '<vertex x="9" y="9" z="9"/>' in model  # the alien object, earlier with the same id, is untouched
+    (obj,) = read_project_objects(path)  # and the core object's mesh is the new one
+    assert close(obj.mesh.size(), (3, 3, 3))
+
+
+def test_swap_splices_every_object_of_one_model_file(tmp: LocalPath) -> None:
+    path = tmp / "two.3mf"
+    part = box((-1, -1, -1), (1, 1, 1))
+    plain_3mf_text(
+        path,
+        MODEL_HEAD + mesh_xml(part, "1") + mesh_xml(part, "2")
+        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
+    )
+
+    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).objects == 2
+
+    objects = read_project_objects(path)  # both meshes replaced, at their own spans
+    assert len(objects) == 2
+    assert all(close(o.mesh.size(), (3, 3, 3)) for o in objects)
+
+
 def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
     new = tmp / "new.3mf"
     plain_3mf(new, box((0, 0, 0), (4, 4, 4)))
@@ -505,6 +667,32 @@ def test_component_naming_a_missing_model_is_a_threemf_error(tmp: LocalPath) -> 
     entries: dict[str, str | bytes] = {name: data for name, data in _entries(path).items() if name != "3D/Objects/object_1.model"}
     write_zip(path, entries)
     with pytest.raises(ThreeMFError, match=r"no 3D/Objects/object_1\.model entry \(a component of the root model\)"):
+        read_mesh(path)
+
+
+def test_build_item_naming_a_missing_object_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "item.3mf"
+    plain_3mf_text(
+        path,
+        MODEL_HEAD + mesh_xml(box((-1, -1, -1), (1, 1, 1))) + ' </resources>\n <build><item objectid="9"/></build>\n</model>\n',
+    )
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 9 in 3D/3dmodel\.model is not found"):
+        read_mesh(path)
+
+
+def test_component_naming_a_missing_object_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    model = _entries(path)["3D/3dmodel.model"].decode()
+    _replace_entry(path, "3D/3dmodel.model", model.replace('objectid="1"', 'objectid="9"'))
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 9 in 3D/Objects/object_1\.model is not found"):
+        read_mesh(path)
+
+
+def test_placed_object_without_a_mesh_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "empty.3mf"
+    plain_3mf_text(path, MODEL_HEAD + '  <object id="1" type="model"/>\n </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 1 in 3D/3dmodel\.model has no <mesh> or <components>"):
         read_mesh(path)
 
 

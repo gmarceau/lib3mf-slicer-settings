@@ -8,7 +8,7 @@ import zipfile
 from collections.abc import Iterable
 from .common import StrPath, as_path
 from .settings import Stored, dump_project_settings
-from .threemf import Mesh, Tri, Vec
+from .threemf import CORE_NS, Mesh, Tri, Vec
 
 MODEL_HEAD = (
     '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" '
@@ -108,6 +108,28 @@ def plain_3mf(path: StrPath, mesh: Mesh) -> None:
     """Like OpenSCAD's output: one mesh object in the root model, no settings."""
     model = MODEL_HEAD + mesh_xml(mesh) + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n'
     write_zip(path, {"_rels/.rels": RELS, "3D/3dmodel.model": model})
+
+
+def plain_3mf_text(path: StrPath, model: str) -> None:
+    """A plain 3MF (one root model, no settings) whose root model is `model` verbatim: for the XML
+    dialects real writers produce but this library never writes — single-quoted attributes,
+    objects in other namespaces, no whitespace — which the splice must survive all the same."""
+    write_zip(path, {"_rels/.rels": RELS, "3D/3dmodel.model": model})
+
+
+def compact_3mf(path: StrPath, mesh: Mesh) -> None:
+    """A plain 3MF in the compactest dialect: everything on one line, single quotes, no
+    indentation, an attribute on the <mesh> itself — nothing the library writes, so a splice that
+    follows the parse works while one that guesses at the format doesn't."""
+    verts = "".join(f"<vertex x='{x}' y='{y}' z='{z}'/>" for x, y, z in mesh.vertices)
+    tris = "".join(f"<triangle v1='{a}' v2='{b}' v3='{c}'/>" for a, b, c in mesh.triangles)
+    plain_3mf_text(
+        path,
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<model xmlns="{CORE_NS}"><resources><object id="1" type="model">'
+        f"<mesh textured='1'><vertices>{verts}</vertices><triangles>{tris}</triangles></mesh>"
+        "</object></resources><build><item objectid='1'/></build></model>",
+    )
 
 
 def _shared_child_project(path: StrPath, mesh: Mesh, root: str) -> None:
