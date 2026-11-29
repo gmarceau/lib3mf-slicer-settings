@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import zipfile
 
 import pytest
 from plumbum.path.local import LocalPath
@@ -25,6 +24,8 @@ from lib3mf_slicer_settings.settings import (
 )
 from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
 
+from .conftest import zip_entries
+
 SETTINGS = "Metadata/project_settings.config"
 PLACED = "1 0 0 0 1 0 0 0 1 0 0 1"
 TABLE = {
@@ -46,24 +47,19 @@ def project(tmp: LocalPath, filaments: int = 1) -> LocalPath:
     return path
 
 
-def entries(path: LocalPath) -> dict[str, bytes]:
-    with zipfile.ZipFile(path) as z:
-        return {n: z.read(n) for n in z.namelist()}
-
-
 def stored(path: LocalPath) -> dict[str, Stored]:
     return read_print_settings(path)
 
 
 def test_sets_scalars_and_lists_and_keeps_everything_else(tmp: LocalPath) -> None:
     path = project(tmp)
-    before = entries(path)
+    before = zip_entries(path)
 
     report = apply_print_settings(
         path, {"wall_loops": 5, "sparse_infill_density": "40%", "layer_height": 0.2, "outer_wall_speed": 100}
     )
 
-    after = entries(path)
+    after = zip_entries(path)
     assert list(after) == list(before)
     assert all(after[n] == before[n] for n in before if n != SETTINGS)
     settings = stored(path)
@@ -224,29 +220,29 @@ def test_dump_project_settings() -> None:
 
 def test_unknown_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
     path = project(tmp)
-    before = entries(path)
+    before = zip_entries(path)
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: unknown setting\(s\): wall_loop \(did you"):
         apply_print_settings(path, {"layer_height": 0.2, "wall_loop": 5})
-    assert entries(path) == before
+    assert zip_entries(path) == before
 
 
 def test_reserved_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
     path = project(tmp)
-    before = entries(path)
+    before = zip_entries(path)
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: reserved setting\(s\).*: print_settings_id$"):
         apply_print_settings(path, {"wall_loops": 5, "print_settings_id": "x"})
-    assert entries(path) == before
+    assert zip_entries(path) == before
 
 
 def test_bad_value_is_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
     path = project(tmp)
-    before = entries(path)
+    before = zip_entries(path)
     # a value-shape error carries the project prefix, like every apply error
     with pytest.raises(
         ThreeMFError, match=rf"^{re.escape(str(path))}: wall_loops: takes a single value, got a list$"
     ):
         apply_print_settings(path, {"layer_height": 0.2, "wall_loops": [1, 2]})
-    assert entries(path) == before
+    assert zip_entries(path) == before
 
 
 def test_no_change_leaves_the_file_untouched(tmp: LocalPath) -> None:
@@ -262,7 +258,7 @@ def test_keeps_the_files_own_formatting(tmp: LocalPath) -> None:
     report = apply_print_settings(path, {"wall_loops": 3})
     assert report.changed == {"wall_loops": ("5", "3")}
     # compact, and no trailing newline: kept as is, only the changed value's bytes are swapped
-    assert entries(path)[SETTINGS].decode() == '{"layer_height": "0.2", "wall_loops": "3"}'
+    assert zip_entries(path)[SETTINGS].decode() == '{"layer_height": "0.2", "wall_loops": "3"}'
 
 
 def test_rewrites_only_the_changed_values_not_the_formatting(tmp: LocalPath) -> None:
@@ -274,7 +270,7 @@ def test_rewrites_only_the_changed_values_not_the_formatting(tmp: LocalPath) -> 
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
     report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": [30]})
     # 2-space indent, CRLF, no trailing newline: everything but the changed values is kept as is
-    assert entries(path)[SETTINGS].decode() == (
+    assert zip_entries(path)[SETTINGS].decode() == (
         '{\r\n  "layer_height": "0.2",\r\n  "wall_loops": "3",\r\n  "fan_max_speed": ["30"],\r\n'
         '  "different_settings_to_system": ["wall_loops", "fan_max_speed", ""]\r\n}'
     )
@@ -307,7 +303,7 @@ def test_multiline_list_values_keep_their_layout(tmp: LocalPath, indent: str, eo
     # 4-space, 2-space or tab indent, LF or CRLF, no trailing newline: the multi-line list values
     # keep their layout — the user-set fan_max_speed, and the preset-slot list the apply rewrites —
     # re-indented at their key's column, while the changed scalar stays on its line
-    assert entries(path)[SETTINGS].decode() == eol.join(
+    assert zip_entries(path)[SETTINGS].decode() == eol.join(
         [
             "{",
             f'{indent}"layer_height": "0.2",',
@@ -342,11 +338,11 @@ def test_read_print_settings(tmp: LocalPath) -> None:
 def test_unreadable_settings_are_a_threemf_error(tmp: LocalPath, settings: str | bytes, message: str) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings)
-    before = entries(path)
+    before = zip_entries(path)
     for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
         with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {SETTINGS} is {message}"):
             call(path)
-    assert entries(path) == before
+    assert zip_entries(path) == before
 
 
 @pytest.mark.parametrize(
@@ -356,11 +352,11 @@ def test_unreadable_settings_are_a_threemf_error(tmp: LocalPath, settings: str |
 def test_non_string_values_are_a_threemf_error(tmp: LocalPath, settings: str) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings)
-    before = entries(path)
+    before = zip_entries(path)
     for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
         with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {SETTINGS}: non-string value\(s\)"):
             call(path)
-    assert entries(path) == before
+    assert zip_entries(path) == before
 
 
 def test_non_zip_is_a_threemf_error(tmp: LocalPath) -> None:

@@ -97,10 +97,6 @@ def test_render_escapes_keys() -> None:
     assert run_generated(gen.render(found, "x")) == {'we"ird\\key': Section.PROCESS}
 
 
-def test_sections_map_to_section_members_by_profile_type() -> None:
-    assert {kind: Section[name].value for kind, name in gen.SECTIONS.items()} == {kind: kind for kind in gen.SECTIONS}
-
-
 def test_counts_exclude_ambiguous_keys() -> None:
     found = {"process": {"a", "shared"}, "filament": {"b"}, "machine": {"shared", "c"}}
     assert gen.counts(found) == {"process": 1, "filament": 1, "machine": 1}

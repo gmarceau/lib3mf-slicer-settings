@@ -30,7 +30,7 @@ import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import pydash as py_
 
@@ -109,8 +109,8 @@ def read_stl(path: StrPath) -> Mesh:
     """Reads a binary or ASCII STL, deduplicating the vertices its triangles share. A file is read
     as binary when its length is exactly 84 + 50 triangles as declared at byte 80, or bigger only
     by trailing padding, unless it starts like an ASCII one ("solid")."""
-    raw = as_path(path).read(mode="rb")
-    data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
+    # plumbum types read() as str | bytes, but mode="rb" always hands back bytes
+    data = cast(bytes, as_path(path).read(mode="rb"))
     index: dict[Vec, int] = {}
     vertices: list[Vec] = []
     triangles: list[Tri] = []

@@ -10,9 +10,12 @@ from __future__ import annotations
 import json
 import plistlib
 import sys
+from typing import cast
 
 from plumbum import cli, local
 from plumbum.path.local import LocalPath
+
+from lib3mf_slicer_settings.section import Section
 
 # Keys every profile carries about the profile itself, not about printing.
 PROFILE_META = {
@@ -20,8 +23,8 @@ PROFILE_META = {
     "description", "filament_id", "from", "inherits", "instantiation", "is_custom_defined", "name",
     "renamed_from", "setting_id", "type", "version",
 }
-SECTIONS = {"process": "PROCESS", "filament": "FILAMENT", "machine": "PRINTER"}
-"""Profile folder/type name -> name of the matching `Section` member."""
+SECTIONS: dict[str, Section] = {"process": Section.PROCESS, "filament": Section.FILAMENT, "machine": Section.PRINTER}
+"""Profile folder/type name -> the matching `Section` member."""
 OUT = local.path(__file__).dirname.dirname / "src" / "lib3mf_slicer_settings" / "sections.py"
 
 
@@ -36,8 +39,7 @@ def profile_keys(profiles: LocalPath, section: str) -> set[str]:
 
     keys: set[str] = set()
     for path in profiles.walk(filter=in_section):
-        raw = path.read(encoding="utf-8")
-        text: str = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        text = path.read(encoding="utf-8")
         try:
             data = json.loads(text)
         except ValueError:
@@ -53,8 +55,8 @@ def app_name(profiles: LocalPath) -> str:
     plist = profiles.dirname.dirname / "Info.plist"
     if not plist.exists():
         return str(profiles)
-    raw = plist.read(mode="rb")
-    info = plistlib.loads(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
+    # plumbum types read() as str | bytes, but mode="rb" always hands back bytes
+    info = plistlib.loads(cast(bytes, plist.read(mode="rb")))
     return f"{info.get('CFBundleName', profiles.dirname.dirname.dirname.stem)} {info.get('CFBundleShortVersionString', '')}".strip()
 
 
@@ -63,15 +65,23 @@ def ambiguous_keys(found: dict[str, set[str]]) -> set[str]:
     return {k for s in found for k in found[s] if sum(k in found[o] for o in found) > 1}
 
 
+def classify(found: dict[str, set[str]]) -> tuple[dict[str, list[str]], set[str]]:
+    """The keys to write per kind of profile (sorted, the ambiguous ones left out) and the
+    ambiguous keys themselves: the one derivation render and counts share, so the set
+    arithmetic and sorting sit here rather than inside the printing."""
+    ambiguous = ambiguous_keys(found)
+    return {section: sorted(keys - ambiguous) for section, keys in found.items()}, ambiguous
+
+
 def counts(found: dict[str, set[str]]) -> dict[str, int]:
     """Number of keys per kind that end up in sections.py (ambiguous ones excluded)."""
-    ambiguous = ambiguous_keys(found)
-    return {section: len(keys - ambiguous) for section, keys in found.items()}
+    table, _ambiguous = classify(found)
+    return {section: len(keys) for section, keys in table.items()}
 
 
 def render(found: dict[str, set[str]], source: str) -> str:
     """The text of sections.py (one `SECTION_OF` key -> Section table) for the keys `found` per kind, read from `source`."""
-    ambiguous = ambiguous_keys(found)
+    table, ambiguous = classify(found)
     lines = [
         '"""Which keys of Metadata/project_settings.config are process, filament or printer settings.',
         "",
@@ -85,8 +95,8 @@ def render(found: dict[str, set[str]], source: str) -> str:
         "",
         "SECTION_OF: Mapping[str, Section] = {",
     ]
-    for section, name in SECTIONS.items():
-        lines += [f"    {k!r}: Section.{name}," for k in sorted(found[section] - ambiguous)]
+    for section, member in SECTIONS.items():
+        lines += [f"    {k!r}: Section.{member.name}," for k in table[section]]
     lines += ["}", ""]
     return "\n".join(lines)
 

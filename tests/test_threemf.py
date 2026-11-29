@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import re
-import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -42,7 +41,8 @@ from lib3mf_slicer_settings.threemf import (
     swap_mesh,
 )
 
-IDENTITY_AT = "1 0 0 0 1 0 0 0 1 {x} {y} {z}"
+from .conftest import IDENTITY_AT, zip_entries
+
 ROT_X_90 = "1 0 0 0 0 1 0 -1 0 {x} {y} {z}"  # y -> z, z -> -y
 
 
@@ -189,7 +189,7 @@ def test_read_one_object_per_parent(tmp: LocalPath) -> None:
 def test_read_one_object_per_build_item_of_a_plain_3mf(tmp: LocalPath) -> None:
     path = tmp / "plain.3mf"
     plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
-    model = _entries(path)["3D/3dmodel.model"].decode()
+    model = zip_entries(path)["3D/3dmodel.model"].decode()
     _replace_entry(
         path,
         "3D/3dmodel.model",
@@ -205,7 +205,7 @@ def test_read_one_object_per_build_item_of_a_plain_3mf(tmp: LocalPath) -> None:
 def test_read_one_object_per_component_of_the_same_model(tmp: LocalPath) -> None:
     path = tmp / "assembly.3mf"
     plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
-    model = _entries(path)["3D/3dmodel.model"].decode()
+    model = zip_entries(path)["3D/3dmodel.model"].decode()
     _replace_entry(
         path,
         "3D/3dmodel.model",
@@ -238,7 +238,7 @@ def test_unplaced_parent_is_an_error(tmp: LocalPath) -> None:
 def test_unplaced_object_is_an_error(tmp: LocalPath) -> None:
     path = tmp / "unplaced.3mf"
     plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
-    model = _entries(path)["3D/3dmodel.model"].decode()
+    model = zip_entries(path)["3D/3dmodel.model"].decode()
     _replace_entry(path, "3D/3dmodel.model", model.replace('<build><item objectid="1"/></build>', "<build/>"))
     with pytest.raises(ThreeMFError, match=r"object 1 in 3D/3dmodel\.model is not placed"):
         read_project_objects(path)
@@ -254,7 +254,7 @@ def test_nested_components_is_an_error(tmp: LocalPath) -> None:
 def test_root_component_referencing_a_component_object_is_an_error(tmp: LocalPath) -> None:
     path = tmp / "chain.3mf"
     plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
-    model = _entries(path)["3D/3dmodel.model"].decode()
+    model = zip_entries(path)["3D/3dmodel.model"].decode()
     _replace_entry(
         path,
         "3D/3dmodel.model",
@@ -297,21 +297,16 @@ def test_fit_mesh_keeps_bed_contact_when_rotated() -> None:
 # ---------------------------------------------------------------- swapping
 
 
-def _entries(path: LocalPath) -> dict[str, bytes]:
-    with zipfile.ZipFile(str(path)) as z:
-        return {n: z.read(n) for n in z.namelist()}
-
-
 def test_swap_mesh_keeps_everything_but_the_mesh(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     old = box((-38, -18.675, -28), (38, 18.675, 28))
     creality_project(project, [(old, IDENTITY_AT.format(x=130, y=130, z=28))], source_offset=(-33, 5.575, 28))
-    before = _entries(project)
+    before = zip_entries(project)
     new = box((-71, -13.1, 0), (5, 24.25, 60))  # 4 mm taller than before
 
     report = swap_mesh(project, new)
 
-    after = _entries(project)
+    after = zip_entries(project)
     assert report.objects == 1 and not report.dropped_paint
     assert list(after) == list(before)  # same entries, same order
     for name in ("Metadata/project_settings.config", "Metadata/plate_1.png", "3D/3dmodel.model", "_rels/.rels"):
@@ -346,7 +341,7 @@ def test_swap_of_agreeing_copies(tmp: LocalPath) -> None:
 
     assert report.objects == 2  # instances: one per placement, not per mesh file
     swap_mesh(single, new)
-    assert _entries(copies)["3D/Objects/object_1.model"] == _entries(single)["3D/Objects/object_1.model"]
+    assert zip_entries(copies)["3D/Objects/object_1.model"] == zip_entries(single)["3D/Objects/object_1.model"]
     objects = read_project_objects(copies)
     assert all(math.isclose(min(o.world.apply(v)[2] for v in o.mesh.vertices), 0, abs_tol=1e-6) for o in objects)
     assert close(read_mesh(copies).size(), (3, 3, 3))
@@ -362,7 +357,7 @@ def test_swap_of_agreeing_components(tmp: LocalPath) -> None:
 
     assert report.objects == 2  # instances: one per component placement
     swap_mesh(single, new)
-    assert _entries(shared)["3D/Objects/object_1.model"] == _entries(single)["3D/Objects/object_1.model"]
+    assert zip_entries(shared)["3D/Objects/object_1.model"] == zip_entries(single)["3D/Objects/object_1.model"]
 
 
 def test_swap_rejects_copies_at_different_heights(tmp: LocalPath) -> None:
@@ -372,10 +367,10 @@ def test_swap_rejects_copies_at_different_heights(tmp: LocalPath) -> None:
         box((-1, -1, -1), (1, 1, 1)),
         [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=51)],
     )
-    before = _entries(project)
+    before = zip_entries(project)
     with pytest.raises(ThreeMFError, match="differ by more than an XY shift"):
         swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_swap_rejects_copies_with_different_rotations(tmp: LocalPath) -> None:
@@ -385,19 +380,19 @@ def test_swap_rejects_copies_with_different_rotations(tmp: LocalPath) -> None:
         box((-1, -1, -1), (1, 1, 1)),
         [IDENTITY_AT.format(x=0, y=0, z=1), ROT_X_90.format(x=50, y=0, z=1)],
     )
-    before = _entries(project)
+    before = zip_entries(project)
     with pytest.raises(ThreeMFError, match="differ by more than an XY shift"):
         swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_swap_of_nested_components_is_an_error(tmp: LocalPath) -> None:
     project = tmp / "chain.3mf"
     nested_components_project(project, box((-1, -1, -1), (1, 1, 1)))
-    before = _entries(project)
+    before = zip_entries(project)
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: .*components go only one level"):
         swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_swap_refuses_projects_with_different_objects(tmp: LocalPath) -> None:
@@ -407,10 +402,10 @@ def test_swap_refuses_projects_with_different_objects(tmp: LocalPath) -> None:
         [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1)),
          (box((-2, -1, -1), (2, 1, 1)), IDENTITY_AT.format(x=50, y=0, z=1))],
     )
-    before = _entries(project)
+    before = zip_entries(project)
     with pytest.raises(ThreeMFError, match="different shapes"):
         swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_swap_reports_dropped_paint(tmp: LocalPath) -> None:
@@ -507,13 +502,13 @@ def test_swap_output_is_byte_identical_to_the_regex_splicer(tmp: LocalPath) -> N
     old = box((-38, -18.675, -28), (38, 18.675, 28))
     creality_project(project, [(old, IDENTITY_AT.format(x=130, y=130, z=28))], source_offset=(-33, 5.575, 28))
     swap_mesh(project, box((-71, -13.1, 0), (5, 24.25, 60)))
-    assert _entries(project)["3D/Objects/object_1.model"].decode() == GOLDEN_PROJECT_MODEL
-    assert _entries(project)["Metadata/model_settings.config"].decode() == GOLDEN_MODEL_SETTINGS
+    assert zip_entries(project)["3D/Objects/object_1.model"].decode() == GOLDEN_PROJECT_MODEL
+    assert zip_entries(project)["Metadata/model_settings.config"].decode() == GOLDEN_MODEL_SETTINGS
 
     plain = tmp / "plain.3mf"
     plain_3mf(plain, box((-1, 0, 0), (1, 4, 6)))
     swap_mesh(plain, box((0, 0, 0), (3, 3, 3)))
-    assert _entries(plain)["3D/3dmodel.model"].decode() == GOLDEN_PLAIN_MODEL
+    assert zip_entries(plain)["3D/3dmodel.model"].decode() == GOLDEN_PLAIN_MODEL
 
 
 def test_swap_splices_the_compact_dialect_it_never_writes(tmp: LocalPath) -> None:
@@ -522,7 +517,7 @@ def test_swap_splices_the_compact_dialect_it_never_writes(tmp: LocalPath) -> Non
 
     assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).objects == 1
 
-    model = _entries(path)["3D/3dmodel.model"].decode()
+    model = zip_entries(path)["3D/3dmodel.model"].decode()
     assert model.startswith(
         f'<?xml version="1.0" encoding="UTF-8"?><model xmlns="{CORE_NS}">'
         '<resources><object id="1" type="model">'
@@ -553,7 +548,7 @@ def test_swap_splices_only_core_namespace_objects(tmp: LocalPath) -> None:
 
     swap_mesh(path, box((0, 0, 0), (3, 3, 3)))
 
-    model = _entries(path)["3D/3dmodel.model"].decode()
+    model = zip_entries(path)["3D/3dmodel.model"].decode()
     assert '<vertex x="9" y="9" z="9"/>' in model  # the alien object, earlier with the same id, is untouched
     (obj,) = read_project_objects(path)  # and the core object's mesh is the new one
     assert close(obj.mesh.size(), (3, 3, 3))
@@ -679,7 +674,7 @@ def test_put_3mf_refuses_to_overwrite_a_non_zip(tmp: LocalPath) -> None:
 def _replace_entry(path: LocalPath, name: str, data: str | bytes) -> None:
     """The 3MF `path` rewritten with entry `name`'s content replaced (a str as UTF-8)."""
     content = data.encode("utf-8") if isinstance(data, str) else data
-    write_zip(path, {**_entries(path), name: content})
+    write_zip(path, {**zip_entries(path), name: content})
 
 
 @pytest.mark.parametrize("name", ["3D/3dmodel.model", "3D/Objects/object_1.model"])
@@ -694,7 +689,7 @@ def test_malformed_xml_is_a_threemf_error(tmp: LocalPath, name: str) -> None:
 def test_missing_root_model_is_a_threemf_error(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    entries: dict[str, str | bytes] = {name: data for name, data in _entries(path).items() if name != "3D/3dmodel.model"}
+    entries: dict[str, str | bytes] = {name: data for name, data in zip_entries(path).items() if name != "3D/3dmodel.model"}
     write_zip(path, entries)
     with pytest.raises(ThreeMFError, match=r"no 3D/3dmodel\.model entry \(the root model\)"):
         read_mesh(path)
@@ -703,7 +698,7 @@ def test_missing_root_model_is_a_threemf_error(tmp: LocalPath) -> None:
 def test_component_naming_a_missing_model_is_a_threemf_error(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    entries: dict[str, str | bytes] = {name: data for name, data in _entries(path).items() if name != "3D/Objects/object_1.model"}
+    entries: dict[str, str | bytes] = {name: data for name, data in zip_entries(path).items() if name != "3D/Objects/object_1.model"}
     write_zip(path, entries)
     with pytest.raises(ThreeMFError, match=r"no 3D/Objects/object_1\.model entry \(a component of the root model\)"):
         read_mesh(path)
@@ -722,7 +717,7 @@ def test_build_item_naming_a_missing_object_is_a_threemf_error(tmp: LocalPath) -
 def test_component_naming_a_missing_object_is_a_threemf_error(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    model = _entries(path)["3D/3dmodel.model"].decode()
+    model = zip_entries(path)["3D/3dmodel.model"].decode()
     _replace_entry(path, "3D/3dmodel.model", model.replace('objectid="1"', 'objectid="9"'))
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 9 in 3D/Objects/object_1\.model is not found"):
         read_mesh(path)
@@ -818,7 +813,7 @@ def test_object_without_an_id_is_a_threemf_error(tmp: LocalPath) -> None:
 
 def _utf16_model(project: LocalPath) -> None:
     """Rewrites object_1's model file as UTF-16: still XML, but not UTF-8 text."""
-    model = _entries(project)["3D/Objects/object_1.model"].decode()
+    model = zip_entries(project)["3D/Objects/object_1.model"].decode()
     _replace_entry(project, "3D/Objects/object_1.model", model.replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16"))
 
 
@@ -826,10 +821,10 @@ def test_swap_mesh_of_a_non_utf8_model_file_is_a_threemf_error(tmp: LocalPath) -
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     _utf16_model(project)
-    before = _entries(project)
+    before = zip_entries(project)
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: 3D/Objects/object_1\.model is not valid UTF-8"):
         swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def _undecodable_settings_project(tmp: LocalPath) -> LocalPath:
@@ -841,10 +836,10 @@ def _undecodable_settings_project(tmp: LocalPath) -> LocalPath:
 
 def test_swap_mesh_of_undecodable_model_settings_is_a_threemf_error(tmp: LocalPath) -> None:
     project = _undecodable_settings_project(tmp)
-    before = _entries(project)
+    before = zip_entries(project)
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: Metadata/model_settings\.config is not valid UTF-8"):
         swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_scrub_paths_skips_what_it_cannot_decode(tmp: LocalPath) -> None:
@@ -852,20 +847,20 @@ def test_scrub_paths_skips_what_it_cannot_decode(tmp: LocalPath) -> None:
     scrub skips it the same way (swap_mesh still refuses an undecodable model_settings.config —
     it must rewrite that one — which is the test above)."""
     project = _undecodable_settings_project(tmp)
-    before = _entries(project)
+    before = zip_entries(project)
     assert private_paths(project) == []  # private_paths skips what it can't decode, as designed
     assert scrub_paths(project) == 0  # and so does the scrub: nothing it can read, nothing cut
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_swap_mesh_names_the_project_in_corrupt_xml_errors(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     _replace_entry(project, "3D/3dmodel.model", "<not XML at all")
-    before = _entries(project)
+    before = zip_entries(project)
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: 3D/3dmodel\.model is not valid XML"):
         swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_missing_3mf_is_a_threemf_error(tmp: LocalPath) -> None:
@@ -885,12 +880,12 @@ MAC_SOURCE = "/Users/someone/Private Folder/Sub/part.3mf"
 def test_scrub_paths_keeps_only_the_file_name(tmp: LocalPath, source: str) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=source)
-    before = _entries(project)
+    before = zip_entries(project)
     assert private_paths(project) == [f"Metadata/model_settings.config: {source}"]
 
     assert scrub_paths(project) == 1
 
-    after = _entries(project)
+    after = zip_entries(project)
     assert private_paths(project) == []
     assert list(after) == list(before)
     assert all(after[n] == before[n] for n in before if n != "Metadata/model_settings.config")
@@ -919,7 +914,7 @@ def test_scrub_paths_cuts_paths_wherever_they_sit(tmp: LocalPath) -> None:
     _replace_entry(project, "Metadata/Slic3r_PE.config", f"; generated by PrusaSlicer\nsource_file = {MAC_SOURCE}\n")
     _replace_entry(project, "Metadata/notes.txt", f"imported from {MAC_SOURCE}\n")
     _replace_entry(project, "Metadata/compiled.bin", f"{MAC_SOURCE} \xff\xfe (not UTF-8)".encode("latin-1"))
-    before = _entries(project)
+    before = zip_entries(project)
 
     assert private_paths(project) == [
         f"Metadata/Slic3r_PE.config: {MAC_SOURCE}",
@@ -928,7 +923,7 @@ def test_scrub_paths_cuts_paths_wherever_they_sit(tmp: LocalPath) -> None:
 
     assert scrub_paths(project) == 2
 
-    after = _entries(project)
+    after = zip_entries(project)
     assert private_paths(project) == []
     assert list(after) == list(before)  # every entry kept, in order, the undecodable one included
     assert all(after[n] == before[n] for n in before if n not in ("Metadata/Slic3r_PE.config", "Metadata/notes.txt"))
@@ -943,10 +938,10 @@ def test_scrub_paths_leaves_relative_source_files_alone(tmp: LocalPath) -> None:
     letter — is not one the scrub rewrites, where the old source_file-only scrub cut it anyway."""
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file="imports/part.3mf")
-    before = _entries(project)
+    before = zip_entries(project)
     assert private_paths(project) == []
     assert scrub_paths(project) == 0
-    assert _entries(project) == before
+    assert zip_entries(project) == before
 
 
 def test_swap_mesh_scrubs_source_paths(tmp: LocalPath) -> None:
@@ -966,8 +961,8 @@ def test_swap_mesh_scrubs_paths_wherever_they_sit(tmp: LocalPath) -> None:
     # an entry the swap itself never rewrites is scrubbed all the same: it joins the write, and
     # model_settings.config still gets its source_offset_* on top of any scrubbing
     assert private_paths(project) == []
-    assert _entries(project)["Metadata/Slic3r_PE.config"].decode() == "source_file = part.3mf\n"
-    assert 'key="source_offset_z" value="1"' in _entries(project)["Metadata/model_settings.config"].decode()
+    assert zip_entries(project)["Metadata/Slic3r_PE.config"].decode() == "source_file = part.3mf\n"
+    assert 'key="source_offset_z" value="1"' in zip_entries(project)["Metadata/model_settings.config"].decode()
 
 
 def test_swap_mesh_without_scrub_keeps_source_paths(tmp: LocalPath) -> None:
@@ -975,7 +970,7 @@ def test_swap_mesh_without_scrub_keeps_source_paths(tmp: LocalPath) -> None:
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=MAC_SOURCE)
     swap_mesh(project, box((0, 0, 0), (2, 2, 2)), scrub=False)
     assert private_paths(project) == [f"Metadata/model_settings.config: {MAC_SOURCE}"]
-    assert 'key="source_offset_z" value="1"' in _entries(project)["Metadata/model_settings.config"].decode()
+    assert 'key="source_offset_z" value="1"' in zip_entries(project)["Metadata/model_settings.config"].decode()
     assert close(read_mesh(project).size(), (2, 2, 2))
 
 

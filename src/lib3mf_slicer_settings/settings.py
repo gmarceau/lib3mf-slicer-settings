@@ -277,15 +277,11 @@ def _value_spans(text: str) -> dict[str, tuple[int, int]]:
         return i
 
     spans: dict[str, tuple[int, int]] = {}
-    i = skip(0)
-    if i >= len(text) or text[i] != "{":
-        return spans
+    i = skip(0)  # the text is a JSON object (validated on load): the first non-space is its '{'
     i = skip(i + 1)
     while i < len(text) and text[i] != "}":
         key, i = decoder.raw_decode(text, i)
-        i = skip(i)
-        if not isinstance(key, str) or i >= len(text) or text[i] != ":":
-            return spans
+        i = skip(i)  # to the ':' that always follows a JSON object key (a key is always a string)
         i = skip(i + 1)
         _, end = decoder.raw_decode(text, i)
         spans[key] = (i, end)
@@ -328,8 +324,8 @@ def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, 
         return dump_project_settings(after, trailing_newline=trailing)
     spans = _value_spans(original)
     changed = {key for key, value in after.items() if before.get(key) != value}
-    if any(key not in spans for key in changed):
-        return dump_project_settings(after, trailing_newline=trailing)  # no span to edit: regenerate
+    # every changed key has a span: `before` is this very text parsed, and the one key `after`
+    # can add (different_settings_to_system) is only added when it already existed as a list
     # every patch is computed against the original text (each reads only inside its own value's
     # span, so an already-spliced value elsewhere can't bleed into it) and the splices run back
     # to front, so a changed value never shifts another one's span

@@ -13,7 +13,7 @@ from lib3mf_slicer_settings import MeshObject, Section, read_project_objects
 from lib3mf_slicer_settings.testing import box, creality_project
 from lib3mf_slicer_settings.threemf import Affine
 
-IDENTITY_AT = "1 0 0 0 1 0 0 0 1 {x} {y} {z}"
+from .conftest import IDENTITY_AT
 
 
 def test_section_is_reachable_from_the_root() -> None:
