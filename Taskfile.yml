@@ -2,7 +2,6 @@
 #   task            run the tests and type checks
 #   task test       pytest
 #   task typecheck  mypy --strict
-#   task sections   regenerate the process/filament/printer key table from slicer profiles
 # Each cmd is one command (no shell code); a test keeps it that way.
 version: '3'
 
@@ -22,9 +21,3 @@ tasks:
   typecheck:
     desc: Type check (mypy --strict)
     cmds: [uv run mypy]
-
-  sections:
-    desc: 'Regenerate sections.py from slicer profiles (task sections PROFILES=<app>/Contents/Resources/profiles)'
-    vars:
-      PROFILES: '{{.PROFILES | default "/Applications/Creality Print.app/Contents/Resources/profiles"}}'
-    cmds: ['uv run python tools/gen_sections.py "{{.PROFILES}}"']

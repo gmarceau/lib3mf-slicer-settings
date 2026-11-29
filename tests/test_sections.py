@@ -1,95 +1,75 @@
-"""Smoke tests for the shipped SECTION_OF table (src/.../sections.py).
+"""Tests for the hand-written baseline of src/.../sections.py: the section table that
+settings.py marks changed keys with. (The 709-key generated table and its generator are gone.)
 
-test_settings.py monkeypatches SECTION_OF away, so the generated table is
-never asserted there; these tests import the real one so a bad regeneration
-of sections.py fails instead of shipping with task check green.
+test_settings.py monkeypatches settings.section_of away, so the baseline itself is never asserted
+there; these tests hold it to its shape: 39 keys, no key in two sections, the four keys the old
+generator found ambiguous (in more than one kind of profile) kept out, and an apply marking
+through the real baseline.
 """
 
 from __future__ import annotations
 
-import re
-from collections.abc import Mapping
-from pathlib import Path
+import zipfile
 
-from lib3mf_slicer_settings import sections
+import pytest
+from plumbum.path.local import LocalPath
+
+from lib3mf_slicer_settings import apply_print_settings, read_print_settings
 from lib3mf_slicer_settings.section import Section
-from lib3mf_slicer_settings.sections import SECTION_OF
+from lib3mf_slicer_settings.sections import BASELINE, _BASELINE, section_of
 
-STABLE: Mapping[str, Section] = {
-    "layer_height": Section.PROCESS,
-    "fan_max_speed": Section.FILAMENT,
-    "nozzle_diameter": Section.PRINTER,
-}
-
-# A dozen well-known keys per section, read off the shipped table: enough to
-# catch a systematic mix-up without hardcoding the 700 lines of sections.py.
-WELL_KNOWN: Mapping[Section, tuple[str, ...]] = {
-    Section.PROCESS: (
-        "layer_height",
-        "inital_layer_height",
-        "line_width",
-        "wall_loops",
-        "sparse_infill_density",
-        "sparse_infill_pattern",
-        "top_shell_layers",
-        "bottom_shell_layers",
-        "enable_support",
-        "support_type",
-        "brim_width",
-        "bridge_speed",
-    ),
-    Section.FILAMENT: (
-        "filament_type",
-        "filament_diameter",
-        "filament_flow_ratio",
-        "nozzle_temperature",
-        "fan_max_speed",
-        "close_fan_the_first_x_layers",
-        "fan_cooling_layer_time",
-        "full_fan_speed_layer",
-        "slow_down_for_layer_cooling",
-        "chamber_temperature",
-        "hot_plate_temp",
-        "temperature_vitrification",
-    ),
-    Section.PRINTER: (
-        "nozzle_diameter",
-        "nozzle_type",
-        "gcode_flavor",
-        "max_layer_height",
-        "min_layer_height",
-        "machine_max_acceleration_extruding",
-        "printable_area",
-        "printable_height",
-        "printer_model",
-        "printer_variant",
-        "retraction_length",
-        "z_offset",
-    ),
-}
-
-# One entry of the dict literal in sections.py, e.g. "    'brim_width': Section.PROCESS,".
-ENTRY = re.compile(r"^    '([^']+)': Section\.([A-Z]+),$", re.MULTILINE)
+# The four keys the old generator found in more than one kind of profile: left out of the
+# baseline on purpose, like the generated table left them out (they stay unclassified).
+AMBIGUOUS = (
+    "include",
+    "material_flow_dependent_temperature",
+    "material_flow_temp_graph",
+    "pre_start_fan_time",
+)
 
 
-def test_stable_keys_are_marked_in_their_section() -> None:
-    assert {key: SECTION_OF[key] for key in STABLE} == STABLE
+def test_baseline_holds_the_keys_a_script_sets() -> None:
+    """39 keys, all three sections, every key unique across sections, the ambiguous four out."""
+    assert len(BASELINE) == 39
+    assert sum(len(keys) for _section, keys in _BASELINE) == len(BASELINE)  # no key in two sections
+    assert set(BASELINE.values()) == set(Section)
+    assert not (set(AMBIGUOUS) & set(BASELINE))
+    assert section_of("layer_height") is Section.PROCESS
+    assert section_of("fan_max_speed") is Section.FILAMENT
+    assert section_of("nozzle_diameter") is Section.PRINTER
 
 
-def test_all_three_sections_have_keys() -> None:
-    assert set(SECTION_OF.values()) == set(Section)
+def test_unknown_keys_are_none_not_a_guess() -> None:
+    assert section_of("made_up_key") is None
+    assert section_of("brim_ears_detection_length") is None  # in the slicer's profiles, not here
 
 
-def test_a_dozen_well_known_keys_per_section_resolve() -> None:
-    for section, keys in WELL_KNOWN.items():
-        assert len(keys) >= 12
-        for key in keys:
-            assert SECTION_OF[key] == section, key
+def test_apply_marks_changed_keys_through_the_baseline(tmp: LocalPath) -> None:
+    """The settings module's own section_of, unpatched: a changed baseline key is marked as
+    changed from the preset, in the slot of its section."""
+    path = tmp / "proj.3mf"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(
+            "Metadata/project_settings.config",
+            '{"layer_height": "0.2", "wall_loops": "5", "different_settings_to_system": ["", "", ""]}',
+        )
+    report = apply_print_settings(path, {"layer_height": 0.28, "wall_loops": 3})
+    assert read_print_settings(path)["different_settings_to_system"] == ["layer_height;wall_loops", "", ""]
+    assert report.changes["layer_height"].marked and report.changes["wall_loops"].marked
+    assert report.unclassified == []
 
 
-def test_no_key_is_duplicated_or_contradictory() -> None:
-    """A repeated key in the dict literal silently collapses; the source must have none."""
-    entries = ENTRY.findall(Path(sections.__file__).read_text(encoding="utf-8"))
-    assert len(entries) == len(SECTION_OF)
-    for key, name in entries:
-        assert SECTION_OF[key] == Section[name], key
+def test_apply_leaves_unknown_keys_unclassified_not_unmarked(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Metadata/project_settings.config", '{"layer_height": "0.2", "brim_ears_detection_length": "5"}')
+    report = apply_print_settings(path, {"brim_ears_detection_length": 3})
+    assert read_print_settings(path)["brim_ears_detection_length"] == "3"  # applied all the same
+    assert read_print_settings(path).get("different_settings_to_system") is None  # nothing marked
+    assert report.unclassified == ["brim_ears_detection_length"]
+    assert not report.changes["brim_ears_detection_length"].marked
+
+
+@pytest.mark.parametrize("key", sorted(AMBIGUOUS))
+def test_the_ambiguous_keys_stay_unclassified(key: str) -> None:
+    assert section_of(key) is None

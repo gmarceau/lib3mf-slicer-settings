@@ -21,7 +21,7 @@ import pydash as py_
 from ._zip import PROJECT_SETTINGS, Package, read_package, write_package
 from .common import StrPath, ThreeMFError, format_number, text_patches
 from .section import Section
-from .sections import SECTION_OF
+from .sections import section_of
 
 DIFFERENT_KEYS = "different_settings_to_system"
 RESERVED_KEYS = frozenset({DIFFERENT_KEYS, "print_settings_id", "filament_settings_id", "printer_settings_id"})
@@ -45,7 +45,7 @@ class Change:
     """The value now stored, in the slicer's own format."""
     section: Section | None
     """The section the key belongs to (process, filament or printer), or None when the key is not
-    in the generated section table."""
+    in the section table (sections.py's baseline)."""
     marked: bool
     """Whether the key is listed in different_settings_to_system as changed from the preset:
     False when the project keeps no such list, or when the key's section isn't known."""
@@ -204,7 +204,7 @@ def _mark_changed(slots: Stored | None, keys: Iterable[str]) -> tuple[list[str] 
         return None, dict.fromkeys(keys, False)
     marked: dict[str, bool] = {}
     for key in keys:
-        section = SECTION_OF.get(key)
+        section = section_of(key)
         if section is None:
             marked[key] = False
         else:
@@ -252,7 +252,7 @@ def _update_config(
     if slots is not None:
         updated[DIFFERENT_KEYS] = slots
     return updated, SettingsReport(
-        {key: Change(old, new, SECTION_OF.get(key), marked[key]) for key, (old, new) in edits.items()}
+        {key: Change(old, new, section_of(key), marked[key]) for key, (old, new) in edits.items()}
     )
 
 

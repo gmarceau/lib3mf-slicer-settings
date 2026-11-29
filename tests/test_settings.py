@@ -37,8 +37,8 @@ TABLE = {
 
 @pytest.fixture(autouse=True)
 def fixed_sections(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Classifies keys with the small TABLE, so these tests don't depend on the generated sections.py."""
-    monkeypatch.setattr("lib3mf_slicer_settings.settings.SECTION_OF", TABLE)
+    """Classifies keys with the small TABLE, so these tests don't depend on sections.py's baseline."""
+    monkeypatch.setattr("lib3mf_slicer_settings.settings.section_of", lambda key: TABLE.get(key))
 
 
 def project(tmp: LocalPath, filaments: int = 1) -> LocalPath:
