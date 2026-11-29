@@ -83,7 +83,9 @@ print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
 - Values are stored the slicer's way: `True` -> `"1"`, `0.2` -> `"0.2"`, `"40%"` as is.
 - Changed keys are added to `different_settings_to_system`, in the process, filament or printer
   slot, so the slicer marks them as changed from the preset. Which key goes where comes from a
-  small hand-written table in `sections.py`. Keys it doesn't know are still set, and listed in
+  small hand-written table in `sections.py`, plus the installed slicer's own profiles when it can
+  be found (Creality Print / Orca / Bambu Studio on macOS; `LIB3MF_PROFILES` points elsewhere) —
+  read once, at first use. Keys it doesn't know are still set, and listed in
   `report.unclassified`.
 - The presets stay selected (e.g. "0.28mm Standard"), with your values on top.
 - Project-level only: per-object overrides (in `model_settings.config`) are not supported yet.
