@@ -7,16 +7,20 @@ these tests hold it to its shape: 39 baseline keys, no key in two sections, the 
 generator found ambiguous kept out, the derivation reading a fake profiles tree, discovery order,
 and apply-level marking through the baseline alone and through the derived table.
 
-The suite must never read the real /Applications or the user's real cache: _profiles_dir and the
-cache-path are monkeypatched to tmp fixtures, and the memo is reset around every test (an
-autouse fixture; without it the first derive pins the table and later patches are vacuous).
+The suite must never read the real /Applications or the user's real cache: conftest's autouse
+isolated_sections fixture patches _profiles_dir and _cache_path to None and resets the memo
+around every test (without the reset the first derive pins the table and later patches are
+vacuous); the tests here re-patch them to tmp fixtures.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from plumbum.path.local import LocalPath
@@ -27,7 +31,8 @@ from lib3mf_slicer_settings.common import StrPath
 from lib3mf_slicer_settings.section import Section
 from lib3mf_slicer_settings.sections import BASELINE, _BASELINE, profile_keys, reset_memo, section_of
 
-real_discovery = sections._profiles_dir  # captured before the autouse fixture patches the name
+real_discovery = sections._profiles_dir  # captured before conftest's autouse fixture patches the name
+real_cache_path = sections._cache_path
 
 # The four keys the old generator found in more than one kind of profile: left out of the
 # baseline on purpose, like the generated table left them out (they stay unclassified).
@@ -37,15 +42,6 @@ AMBIGUOUS = (
     "material_flow_temp_graph",
     "pre_start_fan_time",
 )
-
-
-@pytest.fixture(autouse=True)
-def isolated_derivation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Every test in this module derives from nothing: no slicer found, no cache, no memo left
-    over from a previous test. Tests that exercise derivation patch _profiles_dir and the cache
-    themselves, always to tmp."""
-    monkeypatch.setattr(sections, "_profiles_dir", lambda: None)
-    reset_memo()
 
 
 def fake_tree(root: Path) -> Path:
@@ -226,7 +222,7 @@ def test_discovery_finds_a_bundle_before_falling_through(tmp_path: Path, monkeyp
 
 def test_read_paths_never_derive_nor_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """read_print_settings classifies nothing, so no profile is walked and no cache file is
-    written; only an apply that changes keys on a project with a preset list triggers it."""
+    written; only an apply that changes keys triggers it (and fills the cache)."""
     root = fake_tree(tmp_path)
     monkeypatch.setattr(sections, "_profiles_dir", lambda: root)
     (tmp_path / "cache").mkdir()
@@ -237,7 +233,7 @@ def test_read_paths_never_derive_nor_cache(tmp_path: Path, monkeypatch: pytest.M
 
     apply_print_settings(project(tmp_path / "p2.3mf", '{"layer_height": "0.2", "p_only": "1"}'), {"p_only": "2"})
     assert sections._MERGED is not None  # the apply did derive
-    assert not (tmp_path / "cache" / "sections.json").exists()  # (the cache itself is bead .3)
+    assert (tmp_path / "cache" / "sections.json").exists()  # and cached what it derived
 
 
 def test_apply_marks_derived_keys(tmp: LocalPath, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,3 +262,150 @@ def test_derivation_failure_degrades_to_the_baseline(tmp_path: Path, monkeypatch
     monkeypatch.setattr(sections, "profile_keys", boom)
     assert section_of("layer_height") is Section.PROCESS  # baseline still answers
     assert section_of("p_only") is None  # derived nothing (the walk failed)
+
+
+# ---------------------------------------------------------------- the JSON cache
+
+
+def cached_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, list[int]]:
+    """A fake profiles tree found by discovery, a cache path in tmp, and a counter of the
+    profile reads (profile_keys runs once per section, so one derive counts 3)."""
+    root = fake_tree(tmp_path / "profiles")
+    cache = tmp_path / "cache" / "sections.json"
+    monkeypatch.setattr(sections, "_profiles_dir", lambda: root)
+    monkeypatch.setattr(sections, "_cache_path", lambda: cache)
+    reads = [0]
+    original = sections.profile_keys
+
+    def counting(profiles: Path, section: Section) -> set[str]:
+        reads[0] += 1
+        return original(profiles, section)
+
+    monkeypatch.setattr(sections, "profile_keys", counting)
+    return root, cache, reads
+
+
+def test_the_cache_round_trips_and_spares_the_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first derive writes the cache; a later process (memo reset) answers from it without
+    reading a single profile, with the same table."""
+    root, cache, reads = cached_tree(tmp_path, monkeypatch)
+    assert section_of("p_only") is Section.PROCESS
+    assert reads == [3]
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    assert data["version"] == sections.CACHE_VERSION and data["source"] == str(root)
+    assert data["sections"] == {
+        "process": ["layer_height", "p_only"],
+        "filament": ["f_only", "hot_plate_temp", "nozzle_temperature"],
+        "machine": ["m_only", "nozzle_diameter"],
+    }
+    first = dict(sections._MERGED or {})
+
+    reset_memo()  # a new process
+    assert section_of("m_only") is Section.PRINTER
+    assert reads == [3]  # read from the cache: the profiles were walked once in all
+    assert sections._MERGED == first
+    assert not list(cache.parent.glob(".sections.*"))  # no temp file left behind
+
+
+def test_a_changed_profiles_tree_re_derives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slicer update (a profile rewritten: new size, new mtime) makes the cache stale."""
+    root, _cache, reads = cached_tree(tmp_path, monkeypatch)
+    assert section_of("new_key") is None
+    (root / "V" / "process" / "p.json").write_text(
+        json.dumps({"type": "process", "layer_height": "1", "p_only": "1", "new_key": "1"}), encoding="utf-8"
+    )
+    reset_memo()
+    assert section_of("new_key") is Section.PROCESS
+    assert reads == [6]
+
+
+def test_another_profiles_folder_re_derives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cache written for one slicer is not served for another (LIB3MF_PROFILES switched)."""
+    _root, _cache, reads = cached_tree(tmp_path, monkeypatch)
+    section_of("p_only")
+    other = fake_tree(tmp_path / "other")
+    monkeypatch.setattr(sections, "_profiles_dir", lambda: other)
+    reset_memo()
+    section_of("p_only")
+    assert reads == [6]
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        pytest.param(lambda d: {**d, "version": sections.CACHE_VERSION + 1}, id="wrong-version"),
+        pytest.param(lambda d: {**d, "fingerprint": [0, 0]}, id="stale-fingerprint"),
+        pytest.param(lambda d: {**d, "sections": ["layer_height"]}, id="sections-list"),
+        pytest.param(lambda d: {**d, "sections": 7}, id="sections-int"),
+        pytest.param(lambda d: {**d, "sections": {**d["sections"], "bogus": ["x"]}}, id="unknown-folder"),
+        pytest.param(lambda d: {**d, "sections": {**d["sections"], "process": 7}}, id="folder-int"),
+        pytest.param(lambda d: {**d, "sections": {**d["sections"], "process": [7]}}, id="key-int"),
+        pytest.param(lambda d: {k: v for k, v in d.items() if k != "sections"}, id="no-sections"),
+        pytest.param(lambda d: [d], id="top-level-list"),
+        pytest.param(lambda d: "{not json", id="not-json"),
+    ],
+)
+def test_a_bad_cache_is_a_miss_not_a_crash(
+    corrupt: Callable[[Any], Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the cache file holds — another version, a stale fingerprint, any other shape,
+    not even JSON — it is re-derived (and rewritten whole), never an exception."""
+    _root, cache, reads = cached_tree(tmp_path, monkeypatch)
+    section_of("p_only")
+    good = json.loads(cache.read_text(encoding="utf-8"))
+    bad = corrupt(good)
+    cache.write_text(bad if isinstance(bad, str) else json.dumps(bad), encoding="utf-8")
+
+    reset_memo()
+    assert section_of("p_only") is Section.PROCESS
+    assert section_of("layer_height") is Section.PROCESS
+    assert reads == [6]  # re-derived
+    assert json.loads(cache.read_text(encoding="utf-8")) == good  # and the cache repaired
+
+
+def test_an_unwritable_cache_dir_derives_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cache dir that can't be created (a file sits where it should be) is no error: the table
+    is derived and kept in memory, every process re-reads the profiles."""
+    root, _cache, reads = cached_tree(tmp_path, monkeypatch)
+    (tmp_path / "blocker").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sections, "_cache_path", lambda: tmp_path / "blocker" / "sections.json")
+    assert section_of("p_only") is Section.PROCESS
+    reset_memo()
+    assert section_of("p_only") is Section.PROCESS
+    assert reads == [6]
+    assert root.is_dir()
+
+
+def test_no_slicer_writes_no_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = tmp_path / "cache" / "sections.json"
+    monkeypatch.setattr(sections, "_cache_path", lambda: cache)
+    assert section_of("layer_height") is Section.PROCESS
+    assert section_of("p_only") is None
+    assert not cache.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("platform", "env", "expected"),
+    [
+        ("darwin", {}, "home/Library/Caches"),
+        ("linux", {}, "home/.cache"),
+        ("linux", {"XDG_CACHE_HOME": "/xdg"}, "/xdg"),
+        ("linux", {"XDG_CACHE_HOME": "relative"}, "home/.cache"),  # XDG: a relative value is ignored
+        ("win32", {"LOCALAPPDATA": "/local"}, "/local"),
+        ("win32", {}, None),
+    ],
+)
+def test_the_cache_lives_in_the_user_cache_dir(
+    platform: str, env: dict[str, str], expected: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    for name in ("XDG_CACHE_HOME", "LOCALAPPDATA"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    if expected is None:
+        assert real_cache_path() is None
+    else:
+        base = tmp_path / expected if expected.startswith("home") else Path(expected)
+        assert real_cache_path() == base / "lib3mf-slicer-settings" / "sections.json"
