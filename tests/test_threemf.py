@@ -944,6 +944,34 @@ def test_scrub_paths_leaves_relative_source_files_alone(tmp: LocalPath) -> None:
     assert zip_entries(project) == before
 
 
+@pytest.mark.parametrize("source", ["/etc/creality_cache/part.3mf", "E:/parts/part.3mf"])
+def test_scrub_paths_cuts_absolute_paths_outside_the_home_folders(tmp: LocalPath, source: str) -> None:
+    """The old regex matched only home folders and backslash drives; plumbum's is_absolute()
+    decides now, so any absolute path counts on both sides — /etc as much as /Users, and a
+    forward-slash drive (E:/), which the old grammar never matched."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=source)
+    assert private_paths(project) == [f"Metadata/model_settings.config: {source}"]
+
+    assert scrub_paths(project) == 1
+
+    assert private_paths(project) == []
+    assert 'key="source_file" value="part.3mf"' in zip_entries(project)["Metadata/model_settings.config"].decode()
+
+
+def test_scrub_paths_leaves_the_3mfs_own_part_names_alone(tmp: LocalPath) -> None:
+    """A part name (a `Target` or `p:path` value, like /3D/3dmodel.model) starts like an absolute
+    path but names an entry of the zip, not a file: neither side of the private-path check treats
+    it as one, or every 3MF's rels and component paths would be cut."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    _replace_entry(project, "Metadata/notes.txt", "swap /3D/3dmodel.model, keep /Metadata/plate_1.png\n")
+    before = zip_entries(project)
+    assert private_paths(project) == []
+    assert scrub_paths(project) == 0
+    assert zip_entries(project) == before
+
+
 def test_swap_mesh_scrubs_source_paths(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=MAC_SOURCE)

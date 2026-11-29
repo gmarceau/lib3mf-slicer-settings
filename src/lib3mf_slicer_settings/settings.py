@@ -322,11 +322,10 @@ def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, 
         return dump_project_settings(after, trailing_newline=trailing)
     spans = _value_spans(original)
     changed = {key for key, value in after.items() if before.get(key) != value}
-    # every changed key has a span: `before` is this very text parsed, and the one key `after`
-    # can add (different_settings_to_system) is only added when it already existed as a list
-    # every patch is computed against the original text (each reads only inside its own value's
-    # span, so an already-spliced value elsewhere can't bleed into it) and the splices run back
-    # to front, so a changed value never shifts another one's span
+    # every changed key has a span (`before` is this very text parsed, and the one key `after`
+    # can add — different_settings_to_system — already existed as a list); every patch reads only
+    # inside its own value's span, so they are all computed against the original text, and the
+    # splices run back to front, so a changed value never shifts another one's span
     patches = [
         (start, end, _rendered_value(original, start, end, after[key]))
         for key, (start, end) in spans.items()

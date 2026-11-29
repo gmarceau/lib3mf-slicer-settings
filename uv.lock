@@ -107,7 +107,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "plumbum", specifier = ">=1.9" },
+    { name = "plumbum", specifier = ">=2.0" },
     { name = "pydash", specifier = ">=8" },
 ]
 

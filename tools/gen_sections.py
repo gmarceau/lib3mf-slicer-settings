@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import plistlib
 import sys
-from typing import cast
 
 from plumbum import cli, local
 from plumbum.path.local import LocalPath
@@ -39,7 +38,7 @@ def profile_keys(profiles: LocalPath, section: str) -> set[str]:
 
     keys: set[str] = set()
     for path in profiles.walk(filter=in_section):
-        text = path.read(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
         try:
             data = json.loads(text)
         except ValueError:
@@ -55,8 +54,7 @@ def app_name(profiles: LocalPath) -> str:
     plist = profiles.dirname.dirname / "Info.plist"
     if not plist.exists():
         return str(profiles)
-    # plumbum types read() as str | bytes, but mode="rb" always hands back bytes
-    info = plistlib.loads(cast(bytes, plist.read(mode="rb")))
+    info = plistlib.loads(plist.read_bytes())
     return f"{info.get('CFBundleName', profiles.dirname.dirname.dirname.stem)} {info.get('CFBundleShortVersionString', '')}".strip()
 
 
