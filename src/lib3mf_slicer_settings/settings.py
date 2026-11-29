@@ -120,13 +120,13 @@ def _load(project: StrPath) -> tuple[Package, str, dict[str, Stored]]:
     """The project's package, its settings text (kept for the rewrite) and the settings parsed and
     validated to Stored."""
     package = read_package(project)
-    if PROJECT_SETTINGS not in package.contents:
-        raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
     try:
-        text = package.contents[PROJECT_SETTINGS].decode("utf-8")
-        parsed: object = json.loads(text)
+        text = package.text(PROJECT_SETTINGS)
+        parsed: object = json.loads(text) if text is not None else None
     except ValueError as e:  # UnicodeDecodeError, JSONDecodeError
         raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not valid UTF-8 JSON ({e})") from e
+    if text is None:
+        raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
     if not isinstance(parsed, dict):
         raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not a JSON object")
     return package, text, _validate(parsed, project)

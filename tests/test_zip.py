@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import zipfile
 
@@ -30,6 +31,28 @@ def test_read_package_of_a_non_zip_is_a_threemf_error(tmp: LocalPath, data: byte
     path = tmp / "junk.3mf"
     path.write(data, mode="wb")
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: not a zip"):
+        read_package(path)
+
+
+def test_read_package_of_a_missing_file_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "missing.3mf"
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: can't read"):
+        read_package(path)
+
+
+def test_read_package_of_a_directory_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "dir.3mf"
+    path.mkdir()
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: can't read"):
+        read_package(path)
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file")
+def test_read_package_of_an_unreadable_file_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "unreadable.3mf"
+    _plain_zip(path)
+    path.chmod(0o000)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: can't read"):
         read_package(path)
 
 

@@ -129,7 +129,10 @@ def read_stl(path: StrPath) -> Mesh:
             triangles.append((vid(a), vid(b), vid(c)))
     else:  # ASCII
         coords = re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)
-        pts = [(float(x), float(y), float(z)) for x, y, z in coords]
+        try:
+            pts = [(float(x), float(y), float(z)) for x, y, z in coords]
+        except ValueError as e:
+            raise ThreeMFError(f"{path}: a vertex of the ASCII STL is not a number ({e})") from e
         for i in range(0, len(pts) - 2, 3):
             triangles.append((vid(pts[i]), vid(pts[i + 1]), vid(pts[i + 2])))
     if not triangles:
@@ -154,7 +157,10 @@ class Affine:
         ThreeMFError when it doesn't hold 12 numbers."""
         if not text:
             return Affine()
-        values = tuple(float(x) for x in text.split())
+        try:
+            values = tuple(float(x) for x in text.split())
+        except ValueError as e:
+            raise ThreeMFError(f"bad transform {text!r} ({e})") from e
         if len(values) != 12:
             raise ThreeMFError(f"bad transform {text!r}")
         return Affine(values)
@@ -205,10 +211,27 @@ def _q(tag: str, ns: str = CORE_NS) -> str:
     return f"{{{ns}}}{tag}"
 
 
+def _entry(contents: Mapping[str, bytes], name: str, why: str) -> bytes:
+    """The bytes of entry `name` of a 3MF: a ThreeMFError when there is no such entry (`why`
+    names what needs it)."""
+    if name not in contents:
+        raise ThreeMFError(f"the 3MF has no {name} entry ({why})")
+    return contents[name]
+
+
+def _xml(data: bytes, what: str) -> ET.Element:
+    """`data`, the bytes of the 3MF entry `what`, parsed as XML: a ThreeMFError when it is not
+    valid XML."""
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError as e:
+        raise ThreeMFError(f"{what} is not valid XML ({e})") from e
+
+
 def _root_model_name(contents: Mapping[str, bytes]) -> str:
     if "_rels/.rels" not in contents:
         return DEFAULT_ROOT_MODEL
-    rels = ET.fromstring(contents["_rels/.rels"])
+    rels = _xml(contents["_rels/.rels"], "_rels/.rels")
     for rel in rels.iter(_q("Relationship", REL_NS)):
         if rel.get("Type", "").endswith("/3dmodel"):
             return rel.get("Target", DEFAULT_ROOT_MODEL).lstrip("/")
@@ -223,10 +246,10 @@ class _ParsedObject(NamedTuple):
     painted: bool
 
 
-def _mesh_objects(model_xml: bytes) -> list[_ParsedObject]:
-    """Every object of a model file that has a mesh."""
+def _mesh_objects(model_xml: bytes, name: str) -> list[_ParsedObject]:
+    """Every object of the model file `name` that has a mesh."""
     found: list[_ParsedObject] = []
-    for obj in ET.fromstring(model_xml).iter(_q("object")):
+    for obj in _xml(model_xml, name).iter(_q("object")):
         mesh = obj.find(_q("mesh"))
         if mesh is None:
             continue
@@ -266,7 +289,7 @@ class _MeshObject:
 
 def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
     root_name = _root_model_name(contents)
-    root = ET.fromstring(contents[root_name])
+    root = _xml(_entry(contents, root_name, "the root model"), root_name)
     items = {i.get("objectid", ""): Affine.parse(i.get("transform")) for i in root.iter(_q("item"))}
     parents: dict[_ChildKey, _Parent] = {}
     for obj in root.iter(_q("object")):
@@ -279,7 +302,8 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
     model_files = sorted({root_name, *(child.file for child in parents)})
     objects: list[_MeshObject] = []
     for name in model_files:
-        for parsed in _mesh_objects(contents[name]):
+        data = _entry(contents, name, "the root model" if name == root_name else "a component of the root model")
+        for parsed in _mesh_objects(data, name):
             world = Affine()
             key = _ChildKey(name, parsed.id)
             if key in parents:
@@ -294,8 +318,13 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
 def read_project_objects(path: StrPath) -> list[_MeshObject]:
     """The mesh objects of the 3MF at `path` (a plain one or a slicer project), following the
     components to the model files they reference: each with its mesh in local coordinates, and
-    the transform that places it on the plate."""
-    return _find_mesh_objects(read_package(path).contents)
+    the transform that places it on the plate. A 3MF with malformed XML, or that names a missing
+    entry, is a ThreeMFError."""
+    package = read_package(path)
+    try:
+        return _find_mesh_objects(package.contents)
+    except ThreeMFError as e:
+        raise ThreeMFError(f"{path}: {e}") from e
 
 
 def _has_slicer_config(package: Package) -> bool:
@@ -395,9 +424,13 @@ def _swapped_entries(package: Package, objects: list[_MeshObject], new: Mesh) ->
     and of model_settings.config (if any) with source_offset_* set to the centre of `new`."""
     texts: dict[str, str] = {}
     for obj in objects:
-        text = texts.get(obj.file, package.contents[obj.file].decode("utf-8"))
+        text = texts.get(obj.file)
+        if text is None:  # the file's first object: the model text the 3MF stores now
+            text = package.strict_text(obj.file)
+            if text is None:  # _find_mesh_objects already refused a 3MF without this model file
+                raise ThreeMFError(f"the 3MF has no {obj.file} entry")
         texts[obj.file] = _replace_object_mesh(text, obj.id, fit_mesh(obj.mesh, new, obj.world), new.triangles)
-    model_settings = package.text(MODEL_SETTINGS)
+    model_settings = package.strict_text(MODEL_SETTINGS)
     if model_settings is not None:
         texts[MODEL_SETTINGS] = _update_source_offsets(model_settings, new.center())
     return texts
@@ -411,8 +444,8 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     size (within SAME_SIZE_TOLERANCE), since it couldn't tell which mesh to replace. Unless `scrub`
     is False, its `source_file` paths are cut to bare file names, like `scrub_paths`."""
     package = read_package(project)
-    objects = _find_mesh_objects(package.contents)
     try:
+        objects = _find_mesh_objects(package.contents)
         old_size = _check_same_shape(objects)
         texts = _swapped_entries(package, objects, new)
     except ThreeMFError as e:
@@ -442,7 +475,7 @@ def _scrub_source_files(config_text: str) -> tuple[str, int]:
 def _scrubbed_entries(package: Package, texts: Mapping[str, str]) -> tuple[dict[str, str], int]:
     """`texts` (new entry texts of `package`) plus model_settings.config with its `source_file`
     paths cut to file names, if any was; and how many were."""
-    model_settings = texts.get(MODEL_SETTINGS, package.text(MODEL_SETTINGS))
+    model_settings = texts.get(MODEL_SETTINGS, package.strict_text(MODEL_SETTINGS))
     if model_settings is None:
         return dict(texts), 0
     scrubbed, changed = _scrub_source_files(model_settings)

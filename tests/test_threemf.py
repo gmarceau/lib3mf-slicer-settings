@@ -10,7 +10,7 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.common import ThreeMFError
-from lib3mf_slicer_settings.testing import MINIMAL_SETTINGS_JSON, binary_stl, box, creality_project, plain_3mf
+from lib3mf_slicer_settings.testing import MINIMAL_SETTINGS_JSON, RELS, binary_stl, box, creality_project, plain_3mf, write_zip
 from lib3mf_slicer_settings.threemf import (
     Affine,
     Mesh,
@@ -277,6 +277,111 @@ def test_put_3mf_refuses_to_overwrite_a_non_zip(tmp: LocalPath) -> None:
     with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(dst))}: not a zip"):
         put_3mf(new, dst)
     assert dst.read(mode="rb") == b"not a zip at all"
+
+
+# ---------------------------------------------------------------- corrupt files
+
+
+def _replace_entry(path: LocalPath, name: str, data: str | bytes) -> None:
+    """The 3MF `path` rewritten with entry `name`'s content replaced (a str as UTF-8)."""
+    content = data.encode("utf-8") if isinstance(data, str) else data
+    write_zip(path, {**_entries(path), name: content})
+
+
+@pytest.mark.parametrize("name", ["_rels/.rels", "3D/3dmodel.model", "3D/Objects/object_1.model"])
+def test_malformed_xml_is_a_threemf_error(tmp: LocalPath, name: str) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    _replace_entry(path, name, "<not XML at all")
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {re.escape(name)} is not valid XML"):
+        read_mesh(path)
+
+
+def test_rels_naming_a_missing_model_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    _replace_entry(path, "_rels/.rels", RELS.replace("/3D/3dmodel.model", "/3D/missing.model"))
+    with pytest.raises(ThreeMFError, match=r"no 3D/missing\.model entry \(the root model\)"):
+        read_mesh(path)
+
+
+def test_component_naming_a_missing_model_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    entries: dict[str, str | bytes] = {name: data for name, data in _entries(path).items() if name != "3D/Objects/object_1.model"}
+    write_zip(path, entries)
+    with pytest.raises(ThreeMFError, match=r"no 3D/Objects/object_1\.model entry \(a component of the root model\)"):
+        read_mesh(path)
+
+
+def test_bad_transform_numbers_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), "1 0 0 0 1 0 0 0 1 ten eleven twelve")])
+    with pytest.raises(ThreeMFError, match="bad transform"):
+        read_mesh(path)
+
+
+def test_ascii_stl_with_non_number_vertices_is_a_threemf_error(tmp: LocalPath) -> None:
+    (tmp / "garbage.stl").write(
+        "solid x\nfacet normal 0 0 1\nouter loop\nvertex a b c\nendloop\nendfacet\nendsolid x\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ThreeMFError, match="a vertex of the ASCII STL is not a number"):
+        read_mesh(tmp / "garbage.stl")
+
+
+def _utf16_model(project: LocalPath) -> None:
+    """Rewrites object_1's model file as UTF-16: still XML, but not UTF-8 text."""
+    model = _entries(project)["3D/Objects/object_1.model"].decode()
+    _replace_entry(project, "3D/Objects/object_1.model", model.replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16"))
+
+
+def test_swap_mesh_of_a_non_utf8_model_file_is_a_threemf_error(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    _utf16_model(project)
+    before = _entries(project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: 3D/Objects/object_1\.model is not valid UTF-8"):
+        swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
+    assert _entries(project) == before
+
+
+def _undecodable_settings_project(tmp: LocalPath) -> LocalPath:
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    _replace_entry(project, "Metadata/model_settings.config", b'<config>\xff</config>')
+    return project
+
+
+def test_swap_mesh_of_undecodable_model_settings_is_a_threemf_error(tmp: LocalPath) -> None:
+    project = _undecodable_settings_project(tmp)
+    before = _entries(project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: Metadata/model_settings\.config is not valid UTF-8"):
+        swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
+    assert _entries(project) == before
+
+
+def test_scrub_paths_of_undecodable_model_settings_is_a_threemf_error(tmp: LocalPath) -> None:
+    project = _undecodable_settings_project(tmp)
+    with pytest.raises(ThreeMFError, match="Metadata/model_settings\\.config is not valid UTF-8"):
+        scrub_paths(project)
+    assert private_paths(project) == []  # private_paths skips what it can't decode, as designed
+
+
+def test_swap_mesh_names_the_project_in_corrupt_xml_errors(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    _replace_entry(project, "3D/3dmodel.model", "<not XML at all")
+    before = _entries(project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: 3D/3dmodel\.model is not valid XML"):
+        swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
+    assert _entries(project) == before
+
+
+def test_missing_3mf_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "missing.3mf"
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: can't read"):
+        read_project_objects(path)
 
 
 # ---------------------------------------------------------------- private paths

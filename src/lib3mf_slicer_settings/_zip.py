@@ -33,15 +33,29 @@ class Package:
         data = self.contents.get(name)
         return None if data is None else data.decode("utf-8")
 
+    def strict_text(self, name: str) -> str | None:
+        """Entry `name` decoded as UTF-8, or None if there is no such entry — a ThreeMFError when
+        the entry is not valid UTF-8 (`text` would raise the bare UnicodeDecodeError)."""
+        data = self.contents.get(name)
+        if data is None:
+            return None
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ThreeMFError(f"{name} is not valid UTF-8 ({e})") from e
+
 
 def read_package(path: StrPath) -> Package:
-    """Every entry of the zip at `path`. A file that isn't a valid zip is a ThreeMFError."""
+    """Every entry of the zip at `path`. A file that isn't a valid zip, or can't be read, is a
+    ThreeMFError."""
     try:
         with zipfile.ZipFile(path) as z:
             infos = z.infolist()
             return Package(infos, {i.filename: z.read(i.filename) for i in infos}, z.comment)
     except (zipfile.BadZipFile, zlib.error) as e:
         raise ThreeMFError(f"{path}: not a zip / 3MF file, or corrupt ({e})") from e
+    except OSError as e:
+        raise ThreeMFError(f"{path}: can't read it ({e})") from e
 
 
 def write_package(path: StrPath, package: Package, replace: Mapping[str, str]) -> None:

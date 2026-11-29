@@ -275,6 +275,13 @@ def test_non_zip_is_a_threemf_error(tmp: LocalPath) -> None:
             call(path)
 
 
+def test_missing_project_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "missing.3mf"
+    for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
+        with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: can't read"):
+            call(path)
+
+
 def test_plain_3mf_has_no_settings(tmp: LocalPath) -> None:
     plain_3mf(tmp / "plain.3mf", box((0, 0, 0), (1, 1, 1)))
     with pytest.raises(ThreeMFError, match="not a Creality/Orca/Bambu project"):
