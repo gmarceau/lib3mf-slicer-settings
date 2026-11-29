@@ -15,9 +15,11 @@ Creality/Orca/Bambu store each object's mesh centred on its bounding box, with t
 the plate in separate transforms. The new mesh is centred the same way, and moved so that its
 lowest point stays at the same height (on the bed).
 
-Creality/Orca also record the absolute path of every imported file (`source_file` in
-Metadata/model_settings.config). Those paths name local folders and must not be published, so
-`scrub_paths` (and `swap_mesh`, unless `scrub=False`) cuts them down to the bare file name.
+Slicers also record absolute local paths: `source_file` in Metadata/model_settings.config, and
+more in the package's other text entries (a PrusaSlicer Slic3r_PE.config, a custom note). Those
+paths name local folders and must not be published, so `scrub_paths` (and `swap_mesh`, unless
+`scrub=False`) cuts them down to the bare file name wherever they sit — in the same entries
+`private_paths` scans.
 """
 
 from __future__ import annotations
@@ -26,14 +28,14 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import pydash as py_
 
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, SLICER_CONFIGS, Package, read_package, write_package
-from .common import StrPath, ThreeMFError, as_path, format_number
+from .common import StrPath, ThreeMFError, as_path, format_number, text_patches
 
 Vec = tuple[float, float, float]
 """A point or vector (x, y, z), in mm."""
@@ -43,7 +45,7 @@ Tri = tuple[int, int, int]
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-SOURCE_FILE_RE = re.compile(r'(key="source_file"\s+value=")([^"]*)(")')
+SOURCE_OFFSET_RE = re.compile(r'key="source_offset_([xyz])"\s+value="([^"]*)"')
 # Absolute paths of macOS, Linux and Windows home folders / drives.
 ABSOLUTE_PATH_RE = re.compile(r'(?:/Users/|/home/|\b[A-Za-z]:\\)[^"<>\r\n]*')
 SAME_SIZE_TOLERANCE = 0.01  # mm
@@ -571,20 +573,21 @@ def _mesh_xml(mesh: Mesh, indent: str) -> str:
     return "\n".join(lines)
 
 
-def _spliced_mesh(text: str, span: tuple[int, int], mesh: Mesh) -> str:
-    """`text` with the region `span` — from the start of a <mesh> element's indentation to just
-    past its end tag — replaced by `mesh`, rendered at that indentation."""
+def _mesh_patch(text: str, span: tuple[int, int], mesh: Mesh) -> tuple[int, int, str]:
+    """The patch that replaces the region `span` of `text` — from the start of a <mesh> element's
+    indentation to just past its end tag — by `mesh`, rendered at that indentation. Reads only
+    inside the region, so it can be computed against the text before any splice."""
     region = text[span[0] : span[1]]
     indent = region[: len(region) - len(region.lstrip(" \t"))]
-    return text[: span[0]] + indent + _mesh_xml(mesh, indent) + text[span[1] :]
+    return span[0], span[1], indent + _mesh_xml(mesh, indent)
 
 
 def _update_source_offsets(config_text: str, center: Vec) -> str:
-    for axis, value in zip("xyz", center):
-        config_text = re.sub(
-            rf'(key="source_offset_{axis}"\s+value=")[^"]*(")', rf"\g<1>{format_number(value)}\g<2>", config_text
-        )
-    return config_text
+    """`config_text` (Metadata/model_settings.config) with every source_offset_x/y/z value set to
+    the matching coordinate of `center`: one patch per record, spliced back to front."""
+    values = dict(zip("xyz", center))
+    patches = [(m.start(2), m.end(2), format_number(values[m.group(1)])) for m in SOURCE_OFFSET_RE.finditer(config_text)]
+    return text_patches(config_text, patches)
 
 
 def _check_same_shape(objects: list[_MeshObject]) -> Vec:
@@ -688,11 +691,9 @@ def _render_swaps(package: Package, plan: _SwapPlan) -> dict[str, str]:
         if text is None:  # _find_mesh_objects already refused a 3MF without this model file
             raise ThreeMFError(f"the 3MF has no {name} entry")
         raw = package.contents[name]
-        for entry in sorted(entries, key=lambda e: e.span.start, reverse=True):
-            # back to front: the last span first, so a splice never shifts a span still to come
-            start, end = _char_span(raw, entry.span)
-            text = _spliced_mesh(text, (start, end), entry.mesh)
-        texts[name] = text
+        # every patch reads only inside its own span, so they are all computed against `text` as
+        # decoded, then spliced back to front: one splice never shifts a span still to come
+        texts[name] = text_patches(text, [_mesh_patch(text, _char_span(raw, e.span), e.mesh) for e in entries])
     model_settings = package.strict_text(MODEL_SETTINGS)
     if model_settings is not None:
         texts[MODEL_SETTINGS] = _update_source_offsets(model_settings, plan.center)
@@ -708,8 +709,8 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     don't share one bounding-box size (within SAME_SIZE_TOLERANCE), the placements of one object
     differ by more than an XY shift (a copy at another height, or rotated or scaled: one fitted
     mesh can't serve them — re-import the STL in the slicer instead), or a model file to change is
-    not UTF-8 text. Unless `scrub` is False, its `source_file` paths are cut to bare file names,
-    like `scrub_paths`."""
+    not UTF-8 text. Unless `scrub` is False, its absolute paths are cut to bare file names, like
+    `scrub_paths`."""
     package = read_package(project)
     try:
         plan = _swap_plan(_find_mesh_objects(package.contents), new)
@@ -717,7 +718,8 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
     if scrub:
-        texts, _ = _scrubbed_entries(package, texts)
+        scrubbed, _ = _scrubbed_entries(package, texts)
+        texts = {**texts, **scrubbed}
     write_package(project, package, texts)
     return plan.report
 
@@ -725,46 +727,61 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
 # ---------------------------------------------------------------- private paths
 
 
-def _scrub_source_files(config_text: str) -> tuple[str, int]:
-    """Cuts every `source_file` value down to its file name. Returns the text and how many changed."""
-    changed = 0
+def _bare_name(path: str) -> str:
+    """A matched absolute path cut to its file name: whatever follows its last separator."""
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
 
-    def bare(match: re.Match[str]) -> str:
-        nonlocal changed
-        name = match.group(2).replace("\\", "/").rsplit("/", 1)[-1]
-        changed += name != match.group(2)
-        return match.group(1) + name + match.group(3)
 
-    return SOURCE_FILE_RE.sub(bare, config_text), changed
+def _scrubbed_text(text: str) -> tuple[str, int]:
+    """`text` with every absolute path ABSOLUTE_PATH_RE finds cut to its bare file name — the
+    write side of what `private_paths` reports — and how many were cut."""
+    patches = [(m.start(), m.end(), _bare_name(m.group())) for m in ABSOLUTE_PATH_RE.finditer(text)]
+    return text_patches(text, patches), len(patches)
+
+
+def _utf8_entries(package: Package, texts: Mapping[str, str] = {}) -> Iterator[tuple[str, str]]:
+    """Every entry of `package` as UTF-8 text, in order — `texts`' new version of an entry when
+    one was computed, its stored bytes otherwise — skipping the entries that are not text. The
+    one scan both sides of the private-path check share: what `private_paths` reports and what
+    the scrubber rewrites are the same entries, and what neither can read is skipped by both."""
+    for name, data in package.contents.items():
+        if name in texts:
+            yield name, texts[name]
+            continue
+        try:
+            yield name, data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
 
 
 def _scrubbed_entries(package: Package, texts: Mapping[str, str]) -> tuple[dict[str, str], int]:
-    """`texts` (new entry texts of `package`) plus model_settings.config with its `source_file`
-    paths cut to file names, if any was; and how many were."""
-    model_settings = texts.get(MODEL_SETTINGS, package.strict_text(MODEL_SETTINGS))
-    if model_settings is None:
-        return dict(texts), 0
-    scrubbed, changed = _scrub_source_files(model_settings)
-    return ({**texts, MODEL_SETTINGS: scrubbed} if changed else dict(texts)), changed
+    """The entries of `package` whose text holds an absolute path, those paths cut to bare file
+    names (an entry `texts` rewrites is scrubbed as it now stands), and how many paths were cut.
+    Only the changed entries are returned, for the caller to merge over `texts`."""
+    scrubbed: dict[str, str] = {}
+    changed = 0
+    for name, text in _utf8_entries(package, texts):
+        patched, count = _scrubbed_text(text)
+        if count:
+            scrubbed[name] = patched
+            changed += count
+    return scrubbed, changed
 
 
 def private_paths(path: StrPath) -> list[str]:
     """The absolute local paths found in the text entries of a 3MF, as "entry: path".
     Entries that are not UTF-8 text (thumbnails, pictures, ...) are skipped."""
     found: list[str] = []
-    for name, data in read_package(path).contents.items():
-        try:
-            text = data.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
+    for name, text in _utf8_entries(read_package(path)):
         found += [f"{name}: {match}" for match in sorted(set(ABSOLUTE_PATH_RE.findall(text)))]
     return found
 
 
 def scrub_paths(path: StrPath) -> int:
-    """Replaces the `source_file` paths of a slicer project by bare file names (whatever they
-    point to), keeping every other byte. Returns how many were replaced (0: the file is left
-    untouched)."""
+    """Replaces the absolute paths of a 3MF by bare file names, wherever they sit in its text
+    entries — the same entries `private_paths` scans, so a path it reports is always one the
+    scrub can cut (entries that are not UTF-8 text are skipped by both). Returns how many were
+    replaced (0: the file is left untouched)."""
     package = read_package(path)
     texts, changed = _scrubbed_entries(package, {})
     if changed:

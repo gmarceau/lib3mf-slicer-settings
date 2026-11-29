@@ -19,7 +19,7 @@ from typing import TypeGuard
 import pydash as py_
 
 from ._zip import PROJECT_SETTINGS, Package, read_package, write_package
-from .common import StrPath, ThreeMFError, format_number
+from .common import StrPath, ThreeMFError, format_number, text_patches
 from .section import Section
 from .sections import SECTION_OF
 
@@ -327,14 +327,18 @@ def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, 
     if dump_project_settings(before, trailing_newline=trailing) == original:
         return dump_project_settings(after, trailing_newline=trailing)
     spans = _value_spans(original)
-    changed = [key for key, value in after.items() if before.get(key) != value]
+    changed = {key for key, value in after.items() if before.get(key) != value}
     if any(key not in spans for key in changed):
         return dump_project_settings(after, trailing_newline=trailing)  # no span to edit: regenerate
-    text = original
-    for key in sorted(changed, key=lambda k: spans[k][0], reverse=True):  # back to front, indices stay
-        start, end = spans[key]
-        text = text[:start] + _rendered_value(text, start, end, after[key]) + text[end:]
-    return text
+    # every patch is computed against the original text (each reads only inside its own value's
+    # span, so an already-spliced value elsewhere can't bleed into it) and the splices run back
+    # to front, so a changed value never shifts another one's span
+    patches = [
+        (start, end, _rendered_value(original, start, end, after[key]))
+        for key, (start, end) in spans.items()
+        if key in changed
+    ]
+    return text_patches(original, patches)
 
 
 def apply_print_settings(project: StrPath, settings: Mapping[str, SettingValue]) -> SettingsReport:

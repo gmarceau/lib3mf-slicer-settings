@@ -18,8 +18,9 @@ or `str`.
   export) and keep everything else. The new mesh is centred the way Creality/Orca/Bambu store it,
   and moved so its lowest point stays on the bed.
 - **Scrub local paths.** Slicers record the absolute path of every imported file
-  (`source_file`), which can reveal private folder names when you publish a project.
-  `scrub_paths` cuts them down to the bare file name. `private_paths` lists any that remain.
+  (`source_file`), and more in their other text entries, which can reveal private folder names
+  when you publish a project. `scrub_paths` cuts them down to the bare file name, wherever in
+  the text entries they sit. `private_paths` lists any that remain.
 - **Set print settings** (walls, infill, layer height, speeds, fan, ...) in a project, and read
   them back. Only the changed values change in the file; the slicer shows them as changed from
   the selected presets.
