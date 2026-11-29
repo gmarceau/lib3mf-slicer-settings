@@ -2,9 +2,11 @@
 their print settings, plate layout or thumbnails."""
 
 from .common import StrPath, ThreeMFError
+from .section import Section
 from .settings import Change, SettingsReport, SettingValue, Stored, apply_print_settings, read_print_settings
 from .threemf import (
     Mesh,
+    MeshObject,
     SwapReport,
     is_slicer_project,
     private_paths,
@@ -18,6 +20,8 @@ from .threemf import (
 __all__ = [
     "Change",
     "Mesh",
+    "MeshObject",
+    "Section",
     "SettingValue",
     "SettingsReport",
     "Stored",

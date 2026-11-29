@@ -235,15 +235,6 @@ def _xml(data: bytes, what: str) -> ET.Element:
         raise ThreeMFError(f"{what} is not valid XML ({e})") from e
 
 
-class _Span(NamedTuple):
-    """Where an element sits in the raw bytes of its model file: from the start of the indentation
-    before its start tag (for a splice to re-emit) to just past its end tag, or past the '/>' of a
-    self-closing one."""
-
-    start: int
-    end: int
-
-
 def _et_name(expat_name: str) -> str:
     """An element or attribute name as ElementTree spells it: expat with a namespace separator
     reports 'ns}tag', ET '{ns}tag'; a name in no namespace stays plain."""
@@ -275,9 +266,11 @@ def _tag_end(data: bytes, tag_start: int) -> int:
     raise ThreeMFError(f"an unterminated start tag at byte {tag_start}")  # expat rejects the file first
 
 
-def _parse_model(data: bytes, name: str) -> tuple[ET.Element, dict[ET.Element, _Span]]:
+def _parse_model(data: bytes, name: str) -> tuple[ET.Element, dict[ET.Element, tuple[int, int]]]:
     """The model file `data` (entry `name`) as an element tree, plus the span of every `<mesh>`
-    element in `data`'s bytes, keyed by the mesh's element. A custom expat pass, not ET.fromstring:
+    element in `data`'s bytes — from the start of its indentation (for a splice to re-emit) to
+    just past its end tag, or past the '/>' of a self-closing one — keyed by the mesh's element.
+    A custom expat pass, not ET.fromstring:
     expat is the parser ET uses, so the tree is the same (and invalid XML is still a ThreeMFError),
     but the pass also keeps the byte offset of each tag — the position ET throws away, which the
     write path needs to splice exactly what the parse found: namespaces, quotes and attribute
@@ -285,7 +278,7 @@ def _parse_model(data: bytes, name: str) -> tuple[ET.Element, dict[ET.Element, _
     The spans are byte offsets, which only splicing uses: it decodes the entry (UTF-8) and converts
     them to positions in the text."""
     stack: list[ET.Element] = []
-    spans: dict[ET.Element, _Span] = {}
+    spans: dict[ET.Element, tuple[int, int]] = {}
     pending: dict[ET.Element, int] = {}  # each <mesh> waiting for its end tag: its span's start
     root: ET.Element | None = None
     parser = expat.ParserCreate(namespace_separator="}")
@@ -302,7 +295,7 @@ def _parse_model(data: bytes, name: str) -> tuple[ET.Element, dict[ET.Element, _
             tag_start = parser.CurrentByteIndex  # the '<' of the start tag
             tag_end = _tag_end(data, tag_start)
             if data[tag_end - 2 : tag_end] == b"/>":  # <mesh .../>: the tag is the whole element
-                spans[elem] = _Span(_indent_start(data, tag_start), tag_end)
+                spans[elem] = (_indent_start(data, tag_start), tag_end)
             else:
                 pending[elem] = _indent_start(data, tag_start)
 
@@ -310,7 +303,7 @@ def _parse_model(data: bytes, name: str) -> tuple[ET.Element, dict[ET.Element, _
         elem = stack.pop()
         start_byte = pending.pop(elem, None)
         if start_byte is not None:  # the parser sits at the '<' of </mesh>
-            spans[elem] = _Span(start_byte, data.find(b">", parser.CurrentByteIndex) + 1)
+            spans[elem] = (start_byte, data.find(b">", parser.CurrentByteIndex) + 1)
 
     parser.StartElementHandler = start
     parser.EndElementHandler = end
@@ -340,7 +333,7 @@ class _ParsedObject(NamedTuple):
     id: str
     mesh: Mesh
     painted: bool
-    mesh_span: _Span
+    mesh_span: tuple[int, int]
 
 
 def _vertex(v: ET.Element, oid: str, name: str) -> Vec:
@@ -374,7 +367,7 @@ def _triangle(t: ET.Element, oid: str, name: str) -> Tri:
 
 
 def _mesh_objects(
-    model: ET.Element, name: str, spans: Mapping[ET.Element, _Span], wanted: Iterable[str]
+    model: ET.Element, name: str, spans: Mapping[ET.Element, tuple[int, int]], wanted: Iterable[str]
 ) -> list[_ParsedObject]:
     """Every object of the model `model` (parsed from the model file `name`, with the spans of its
     meshes) that has a mesh. Malformed geometry is a ThreeMFError rather than a silent default —
@@ -429,17 +422,26 @@ class _Parent(NamedTuple):
 
 
 @dataclass(frozen=True)
-class _MeshObject:
+class MeshObject:
+    """One mesh object of a 3MF, as `read_project_objects` finds it: one per placement — a build
+    item, or a component of a placed parent — so copies of one mesh each count."""
+
     file: str
+    """The zip entry name of the model file the mesh lives in."""
     id: str
+    """The object's id in that model file."""
     mesh: Mesh
+    """The object's mesh, in the local coordinates of its model file."""
     painted: bool
+    """Whether its triangles carry per-triangle paint data (supports, seams, colours)."""
     world: Affine
-    mesh_span: _Span
-    """Where the object's <mesh> element sits in `file`'s raw bytes: what the swap splices."""
+    """The transform that places the mesh on the plate."""
+    mesh_span: tuple[int, int]
+    """The (start, end) byte span of the object's <mesh> element in `file`'s raw bytes — from the
+    start of its indentation to just past its end tag: what swap_mesh splices."""
 
 
-def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
+def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[MeshObject]:
     """The mesh objects of the 3MF `contents`: one per placement (a build item, or a component of
     a placed parent), following components one level deep to the model files they reference, each
     with the span of its <mesh> element in its file's bytes. A build item or component naming an
@@ -466,7 +468,7 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
     for child in parents:  # the object ids each referenced model file must provide
         wanted.setdefault(child.file, set()).add(child.id)
     model_files = sorted({root_name, *(child.file for child in parents)})
-    objects: list[_MeshObject] = []
+    objects: list[MeshObject] = []
     for name in model_files:
         if name == root_name:
             model, spans = root, root_spans
@@ -476,7 +478,7 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
                 raise ThreeMFError(f"{name} has <components>: components go only one level")
         for parsed in _mesh_objects(model, name, spans, wanted.get(name, set())):
             for world in _placements(parsed, name, root_name, items, parents):
-                objects.append(_MeshObject(name, parsed.id, parsed.mesh, parsed.painted, world, parsed.mesh_span))
+                objects.append(MeshObject(name, parsed.id, parsed.mesh, parsed.painted, world, parsed.mesh_span))
     return objects
 
 
@@ -501,7 +503,7 @@ def _placements(
     return worlds
 
 
-def read_project_objects(path: StrPath) -> list[_MeshObject]:
+def read_project_objects(path: StrPath) -> list[MeshObject]:
     """The mesh objects of the 3MF at `path` (a plain one or a slicer project), following the
     components to the model files they reference: one object per placement — one per build item
     of an object, and one per component of a placed parent, so copies of one mesh each count —
@@ -590,7 +592,7 @@ def _update_source_offsets(config_text: str, center: Vec) -> str:
     return text_patches(config_text, patches)
 
 
-def _check_same_shape(objects: list[_MeshObject]) -> Vec:
+def _check_same_shape(objects: list[MeshObject]) -> Vec:
     """The bounding box size shared by `objects`. ThreeMFError if there are none, or they differ."""
     if not objects:
         raise ThreeMFError("no mesh objects")
@@ -612,7 +614,7 @@ def _xy_equivalent(a: Affine, b: Affine) -> bool:
     )
 
 
-def _check_placements_agree(objects: list[_MeshObject]) -> None:
+def _check_placements_agree(objects: list[MeshObject]) -> None:
     """ThreeMFError when the placements of one object differ by more than an XY shift: one fitted
     mesh can't serve copies at different heights, rotations or scales."""
     worlds: dict[_ChildKey, list[Affine]] = {}
@@ -634,7 +636,7 @@ class _SwapEntry(NamedTuple):
     file: str
     id: str
     mesh: Mesh
-    span: _Span
+    span: tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -648,7 +650,7 @@ class _SwapPlan:
     report: SwapReport
 
 
-def _swap_plan(objects: list[_MeshObject], new: Mesh) -> _SwapPlan:
+def _swap_plan(objects: list[MeshObject], new: Mesh) -> _SwapPlan:
     """The plan of swapping `new` into every object of `objects` (one per placement): pure
     computation over what the parse found — no file is read or written, so rendering the plan is
     nothing but decoding and splicing. ThreeMFError when there are no objects, their bounding
@@ -669,11 +671,11 @@ def _swap_plan(objects: list[_MeshObject], new: Mesh) -> _SwapPlan:
     )
 
 
-def _char_span(raw: bytes, span: _Span) -> tuple[int, int]:
+def _char_span(raw: bytes, span: tuple[int, int]) -> tuple[int, int]:
     """`span`'s byte offsets as indices into `raw` decoded as UTF-8, the text the splice works on.
     Expat reports bytes; they agree with text indices for plain ASCII, and a file with other
     characters is converted by decoding up to each offset."""
-    return len(raw[: span.start].decode("utf-8")), len(raw[: span.end].decode("utf-8"))
+    return len(raw[: span[0]].decode("utf-8")), len(raw[: span[1]].decode("utf-8"))
 
 
 def _render_swaps(package: Package, plan: _SwapPlan) -> dict[str, str]:
