@@ -295,11 +295,34 @@ def _value_spans(text: str) -> dict[str, tuple[int, int]]:
     return spans
 
 
+def _rendered_value(text: str, start: int, end: int, value: Stored) -> str:
+    """The replacement for the value at text[start:end], written the way that value is written in
+    the file: compact when it sits on one line (every scalar, and lists the file writes inline),
+    or json.dumps re-indented to the key's column with the file's own indent unit and line endings
+    when it is written over several lines — a changed list keeps the layout the slicer wrote it
+    with. Only a list is ever multi-line, and a changed value is a list exactly when the stored
+    one is (a scalar fills every entry of a stored list, a list for a stored scalar is an error),
+    so the replacement always has the original's shape."""
+    original = text[start:end]
+    if "\n" not in original:
+        return json.dumps(value, ensure_ascii=False)
+    eol = "\r\n" if "\r\n" in original else "\n"
+    line_start = text.rfind("\n", 0, start) + 1
+    line_prefix = text[line_start:start]  # '  "fan_max_speed": ' up to the value's first character
+    key_indent = line_prefix[: len(line_prefix) - len(line_prefix.lstrip(" \t"))]
+    # the settings are flat, every key sits one indent level deep: its indentation is the unit
+    rendered = json.dumps(value, indent=key_indent, ensure_ascii=False)
+    first, *rest = rendered.split("\n")
+    return eol.join([first, *(key_indent + line for line in rest)])
+
+
 def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, Stored]) -> str:
     """The new settings as text, keeping the original's formatting. When the file is written the
     way the slicers write it (regenerating the settings as loaded reproduces the file byte for
     byte), the whole file is regenerated; otherwise only the values that changed are swapped in,
-    so the indent, line endings, ordering and unknown keys of everything else are kept exactly."""
+    each in its own layout (a multi-line list stays multi-line, with the file's indent and line
+    endings; a scalar or an inline list stays on its line), so the indent, line endings, ordering
+    and unknown keys of everything else are kept exactly."""
     trailing = original.endswith("\n")
     if dump_project_settings(before, trailing_newline=trailing) == original:
         return dump_project_settings(after, trailing_newline=trailing)
@@ -310,7 +333,7 @@ def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, 
     text = original
     for key in sorted(changed, key=lambda k: spans[k][0], reverse=True):  # back to front, indices stay
         start, end = spans[key]
-        text = text[:start] + json.dumps(after[key], ensure_ascii=False) + text[end:]
+        text = text[:start] + _rendered_value(text, start, end, after[key]) + text[end:]
     return text
 
 

@@ -281,6 +281,51 @@ def test_rewrites_only_the_changed_values_not_the_formatting(tmp: LocalPath) -> 
     assert report.changes["fan_max_speed"] == Change(["90"], ["30"], Section.FILAMENT, True)
 
 
+@pytest.mark.parametrize(
+    ("indent", "eol"), [("  ", "\r\n"), ("\t", "\n"), ("    ", "\r\n")], ids=["2-space-crlf", "tabs-lf", "4-space-crlf"]
+)
+def test_multiline_list_values_keep_their_layout(tmp: LocalPath, indent: str, eol: str) -> None:
+    path = tmp / "proj.3mf"
+    original = eol.join(
+        [
+            "{",
+            f'{indent}"layer_height": "0.2",',
+            f'{indent}"wall_loops": "5",',
+            f'{indent}"fan_max_speed": [',
+            f'{indent}{indent}"90"',
+            f'{indent}],',
+            f'{indent}"different_settings_to_system": [',
+            f'{indent}{indent}"",',
+            f'{indent}{indent}"",',
+            f'{indent}{indent}""',
+            f'{indent}]',
+            "}",
+        ]
+    )
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
+    report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": [30]})
+    # 4-space, 2-space or tab indent, LF or CRLF, no trailing newline: the multi-line list values
+    # keep their layout — the user-set fan_max_speed, and the preset-slot list the apply rewrites —
+    # re-indented at their key's column, while the changed scalar stays on its line
+    assert entries(path)[SETTINGS].decode() == eol.join(
+        [
+            "{",
+            f'{indent}"layer_height": "0.2",',
+            f'{indent}"wall_loops": "3",',
+            f'{indent}"fan_max_speed": [',
+            f'{indent}{indent}"30"',
+            f'{indent}],',
+            f'{indent}"different_settings_to_system": [',
+            f'{indent}{indent}"wall_loops",',
+            f'{indent}{indent}"fan_max_speed",',
+            f'{indent}{indent}""',
+            f'{indent}]',
+            "}",
+        ]
+    )
+    assert report.changed == {"wall_loops": ("5", "3"), "fan_max_speed": (["90"], ["30"])}
+
+
 def test_read_print_settings(tmp: LocalPath) -> None:
     settings = read_print_settings(project(tmp))
     assert settings["wall_loops"] == "2" and settings["fan_max_speed"] == ["90"]
