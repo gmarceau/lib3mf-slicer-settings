@@ -712,6 +712,71 @@ def test_ascii_stl_with_non_number_vertices_is_a_threemf_error(tmp: LocalPath) -
         read_mesh(tmp / "garbage.stl")
 
 
+def test_ascii_stl_with_leftover_vertices_is_a_threemf_error(tmp: LocalPath) -> None:
+    (tmp / "a.stl").write(
+        "solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nvertex 9 9 9\n"
+        "endloop\nendfacet\nendsolid x\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ThreeMFError, match="the ASCII STL has 4 vertices, not a multiple of 3"):
+        read_mesh(tmp / "a.stl")  # the trailing vertex is not silently dropped
+
+
+def _plain_3mf_object(path: LocalPath, object_xml: str) -> None:
+    """A plain 3MF whose root model holds `object_xml` (an <object> element), placed by a build
+    item: for the malformed-geometry cases, edited out of mesh_xml's output."""
+    plain_3mf_text(path, MODEL_HEAD + object_xml + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+
+
+def _broken_object(path: LocalPath, edit: tuple[str, str]) -> LocalPath:
+    """A plain 3MF of a box whose object XML has `edit` (old, new) applied: each
+    malformed-geometry case is one string edit away from a sound one."""
+    object_xml = mesh_xml(box((-1, -1, -1), (1, 1, 1))).replace(edit[0], edit[1], 1)
+    _plain_3mf_object(path, object_xml)
+    return path
+
+
+def test_vertex_without_a_coordinate_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = _broken_object(tmp / "no-x.3mf", (' x="-1"', ""))
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 1 in 3D/3dmodel\.model has a <vertex> without x"):
+        read_mesh(path)
+
+
+def test_vertex_with_a_non_number_coordinate_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = _broken_object(tmp / "ten.3mf", ('x="-1"', 'x="ten"'))
+    with pytest.raises(ThreeMFError, match=r"object 1 in 3D/3dmodel\.model has a <vertex> with x='ten', not a number"):
+        read_mesh(path)
+
+
+def test_triangle_without_an_index_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = _broken_object(tmp / "no-v1.3mf", (' v1="0"', ""))
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 1 in 3D/3dmodel\.model has a <triangle> without v1"):
+        read_mesh(path)
+
+
+def test_triangle_with_a_non_integer_index_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = _broken_object(tmp / "half.3mf", ('v1="0"', 'v1="2.5"'))
+    with pytest.raises(ThreeMFError, match=r"object 1 in 3D/3dmodel\.model has a <triangle> with v1='2\.5', not an integer"):
+        read_mesh(path)
+
+
+@pytest.mark.parametrize("index", ["8", "-1"])
+def test_triangle_index_out_of_range_is_a_threemf_error(tmp: LocalPath, index: str) -> None:
+    path = _broken_object(tmp / "range.3mf", ('v1="0"', f'v1="{index}"'))
+    with pytest.raises(
+        ThreeMFError,
+        match=rf"object 1 in 3D/3dmodel\.model has a <triangle> with index {re.escape(index)}, "
+        r"out of range \(the object has 8 vertices\)",
+    ):
+        read_mesh(path)
+
+
+def test_object_without_an_id_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = _broken_object(tmp / "no-id.3mf", ('id="1" ', ""))
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: an <object> in 3D/3dmodel\.model has no id"):
+        read_mesh(path)
+
+
 def _utf16_model(project: LocalPath) -> None:
     """Rewrites object_1's model file as UTF-16: still XML, but not UTF-8 text."""
     model = _entries(project)["3D/Objects/object_1.model"].decode()

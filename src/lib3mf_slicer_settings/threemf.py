@@ -136,7 +136,9 @@ def read_stl(path: StrPath) -> Mesh:
             pts = [(float(x), float(y), float(z)) for x, y, z in coords]
         except ValueError as e:
             raise ThreeMFError(f"{path}: a vertex of the ASCII STL is not a number ({e})") from e
-        for i in range(0, len(pts) - 2, 3):
+        if len(pts) % 3:
+            raise ThreeMFError(f"{path}: the ASCII STL has {len(pts)} vertices, not a multiple of 3")
+        for i in range(0, len(pts), 3):
             triangles.append((vid(pts[i]), vid(pts[i + 1]), vid(pts[i + 2])))
     if not triangles:
         raise ThreeMFError(f"{path}: no triangles found (not a valid binary or ASCII STL)")
@@ -339,27 +341,67 @@ class _ParsedObject(NamedTuple):
     mesh_span: _Span
 
 
+def _vertex(v: ET.Element, oid: str, name: str) -> Vec:
+    """A <vertex> element as a point. ThreeMFError, naming object `oid` of model file `name`, when
+    a coordinate is missing or is not a number: malformed geometry is refused, not defaulted to 0."""
+    point: list[float] = []
+    for axis in "xyz":
+        text = v.get(axis)
+        if text is None:
+            raise ThreeMFError(f"object {oid} in {name} has a <vertex> without {axis}")
+        try:
+            point.append(float(text))
+        except ValueError as e:
+            raise ThreeMFError(f"object {oid} in {name} has a <vertex> with {axis}={text!r}, not a number") from e
+    return (point[0], point[1], point[2])
+
+
+def _triangle(t: ET.Element, oid: str, name: str) -> Tri:
+    """A <triangle> element as vertex indices. ThreeMFError, naming object `oid` of model file
+    `name`, when an index is missing or is not an integer."""
+    indices: list[int] = []
+    for key in ("v1", "v2", "v3"):
+        text = t.get(key)
+        if text is None:
+            raise ThreeMFError(f"object {oid} in {name} has a <triangle> without {key}")
+        try:
+            indices.append(int(text))
+        except ValueError as e:
+            raise ThreeMFError(f"object {oid} in {name} has a <triangle> with {key}={text!r}, not an integer") from e
+    return (indices[0], indices[1], indices[2])
+
+
 def _mesh_objects(
     model: ET.Element, name: str, spans: Mapping[ET.Element, _Span], wanted: Iterable[str]
 ) -> list[_ParsedObject]:
     """Every object of the model `model` (parsed from the model file `name`, with the spans of its
-    meshes) that has a mesh. ThreeMFError for an id in `wanted` — an object a build item or a
-    component of the root model names — that the file doesn't have, or that is neither a mesh
-    object nor a parent of one: the swap would have nothing to replace, and that is found out at
-    parse time, not write time."""
+    meshes) that has a mesh. Malformed geometry is a ThreeMFError rather than a silent default —
+    an object without an id, a <vertex> without x/y/z or with a value that is not a number, a
+    <triangle> without v1/v2/v3 or with a value that is not an integer, or an index outside the
+    object's vertices — and so is an id in `wanted` — an object a build item or a component of the
+    root model names — that the file doesn't have, or that is neither a mesh object nor a parent
+    of one: the swap would have nothing to replace, and that is found out at parse time, not write
+    time. Every message names the object and its file."""
     found: list[_ParsedObject] = []
     kind: dict[str, str] = {}  # each object's id: what it holds — "mesh", "components" or nothing
     for obj in model.iter(_q("object")):
+        oid = obj.get("id")
+        if oid is None:
+            raise ThreeMFError(f"an <object> in {name} has no id")
         mesh = obj.find(_q("mesh"))
-        oid = obj.get("id", "")
         kind[oid] = "mesh" if mesh is not None else ("components" if obj.find(_q("components")) is not None else "")
         if mesh is None:
             continue
-        vertices: list[Vec] = [
-            (float(v.get("x", 0)), float(v.get("y", 0)), float(v.get("z", 0))) for v in mesh.iter(_q("vertex"))
-        ]
+        vertices = [_vertex(v, oid, name) for v in mesh.iter(_q("vertex"))]
         tris = list(mesh.iter(_q("triangle")))
-        triangles: list[Tri] = [(int(t.get("v1", 0)), int(t.get("v2", 0)), int(t.get("v3", 0))) for t in tris]
+        triangles = [_triangle(t, oid, name) for t in tris]
+        for tri in triangles:
+            for index in tri:
+                if not 0 <= index < len(vertices):
+                    raise ThreeMFError(
+                        f"object {oid} in {name} has a <triangle> with index {index}, "
+                        f"out of range (the object has {len(vertices)} vertices)"
+                    )
         painted = any(set(t.attrib) - {"v1", "v2", "v3"} for t in tris)
         found.append(_ParsedObject(oid, Mesh(vertices, triangles), painted, spans[mesh]))
     for oid in sorted(wanted):
