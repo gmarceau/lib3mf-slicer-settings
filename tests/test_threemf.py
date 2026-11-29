@@ -10,7 +10,19 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.common import ThreeMFError
-from lib3mf_slicer_settings.testing import MINIMAL_SETTINGS_JSON, RELS, binary_stl, box, creality_project, plain_3mf, write_zip
+from lib3mf_slicer_settings.testing import (
+    MINIMAL_SETTINGS_JSON,
+    RELS,
+    binary_stl,
+    box,
+    copies_project,
+    creality_project,
+    multi_item_project,
+    nested_components_project,
+    plain_3mf,
+    shared_child_project,
+    write_zip,
+)
 from lib3mf_slicer_settings.threemf import (
     Affine,
     Mesh,
@@ -137,6 +149,124 @@ def test_finds_world_transform_through_component(tmp: LocalPath) -> None:
     assert obj.world.apply((0, 0, -1)) == (130, 130, 0)
 
 
+# ---------------------------------------------------------------- copies (several placements)
+
+
+def test_read_one_object_per_build_item(tmp: LocalPath) -> None:
+    project = tmp / "items.3mf"
+    part = box((-1, -1, -1), (1, 1, 1))
+    multi_item_project(project, part, [IDENTITY_AT.format(x=130, y=130, z=3), IDENTITY_AT.format(x=10, y=20, z=53)])
+    objects = read_project_objects(project)
+    assert len(objects) == 2  # one object per build item, not just the last one
+    assert all(o.file == "3D/Objects/object_1.model" and o.mesh == part for o in objects)
+    assert [o.world.apply((0, 0, 0)) for o in objects] == [(130, 130, 3), (10, 20, 53)]
+
+
+def test_read_one_object_per_component(tmp: LocalPath) -> None:
+    project = tmp / "components.3mf"
+    part = box((-1, -1, -1), (1, 1, 1))
+    shared_child_project(project, part, [IDENTITY_AT.format(x=0, y=0, z=3), IDENTITY_AT.format(x=50, y=0, z=3)])
+    objects = read_project_objects(project)
+    assert len(objects) == 2  # one object per component, not just the last one
+    assert [o.world.apply((0, 0, 0)) for o in objects] == [(0, 0, 3), (50, 0, 3)]
+
+
+def test_read_one_object_per_parent(tmp: LocalPath) -> None:
+    project = tmp / "copies.3mf"
+    part = box((-1, -1, -1), (1, 1, 1))
+    copies_project(project, part, [IDENTITY_AT.format(x=0, y=0, z=3), IDENTITY_AT.format(x=50, y=0, z=3)])
+    objects = read_project_objects(project)
+    assert len(objects) == 2  # one object per parent, however many share one mesh file
+    assert [o.world.apply((0, 0, 0)) for o in objects] == [(0, 0, 3), (50, 0, 3)]
+    assert all(o.file == "3D/Objects/object_1.model" for o in objects)
+
+
+def test_read_one_object_per_build_item_of_a_plain_3mf(tmp: LocalPath) -> None:
+    path = tmp / "plain.3mf"
+    plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
+    model = _entries(path)["3D/3dmodel.model"].decode()
+    _replace_entry(
+        path,
+        "3D/3dmodel.model",
+        model.replace(
+            '<build><item objectid="1"/></build>',
+            '<build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 10 0 5"/>'
+            '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 40 0 5"/></build>',
+        ),
+    )
+    assert [o.world.apply((0, 0, 0)) for o in read_project_objects(path)] == [(10, 0, 5), (40, 0, 5)]
+
+
+def test_read_one_object_per_component_of_the_same_model(tmp: LocalPath) -> None:
+    path = tmp / "assembly.3mf"
+    plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
+    model = _entries(path)["3D/3dmodel.model"].decode()
+    _replace_entry(
+        path,
+        "3D/3dmodel.model",
+        model.replace(
+            '  </object>\n </resources>\n <build><item objectid="1"/></build>',
+            "  </object>\n"
+            '  <object id="2" type="model"><components><component objectid="1" '
+            'transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
+            ' </resources>\n <build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 10 0 5"/></build>',
+        ),
+    )
+    (obj,) = read_project_objects(path)  # object 1 is placed by object 2's component, not by its own item
+    assert obj.world.apply((0, 0, 0)) == (10, 0, 5)
+
+
+def test_read_mesh_of_a_project_with_copies(tmp: LocalPath) -> None:
+    project = tmp / "copies.3mf"
+    part = box((-1, -1, -1), (1, 1, 1))
+    copies_project(project, part, [IDENTITY_AT.format(x=0, y=0, z=3), IDENTITY_AT.format(x=50, y=0, z=3)])
+    assert read_mesh(project) == part  # identical copies read as one mesh
+
+
+def test_unplaced_parent_is_an_error(tmp: LocalPath) -> None:
+    project = tmp / "unplaced.3mf"
+    multi_item_project(project, box((-1, -1, -1), (1, 1, 1)), [])  # the parent has no build item
+    with pytest.raises(ThreeMFError, match=r"object 101 in 3D/3dmodel\.model is not placed"):
+        read_project_objects(project)
+
+
+def test_unplaced_object_is_an_error(tmp: LocalPath) -> None:
+    path = tmp / "unplaced.3mf"
+    plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
+    model = _entries(path)["3D/3dmodel.model"].decode()
+    _replace_entry(path, "3D/3dmodel.model", model.replace('<build><item objectid="1"/></build>', "<build/>"))
+    with pytest.raises(ThreeMFError, match=r"object 1 in 3D/3dmodel\.model is not placed"):
+        read_project_objects(path)
+
+
+def test_nested_components_is_an_error(tmp: LocalPath) -> None:
+    project = tmp / "chain.3mf"
+    nested_components_project(project, box((-1, -1, -1), (1, 1, 1)))
+    with pytest.raises(ThreeMFError, match=r"3D/Objects/object_1\.model has <components>: components go only one level"):
+        read_project_objects(project)
+
+
+def test_root_component_referencing_a_component_object_is_an_error(tmp: LocalPath) -> None:
+    path = tmp / "chain.3mf"
+    plain_3mf(path, box((-1, -1, -1), (1, 1, 1)))
+    model = _entries(path)["3D/3dmodel.model"].decode()
+    _replace_entry(
+        path,
+        "3D/3dmodel.model",
+        model.replace(
+            '  </object>\n </resources>\n <build><item objectid="1"/></build>',
+            "  </object>\n"
+            '  <object id="2" type="model"><components><component objectid="1" '
+            'transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
+            '  <object id="3" type="model"><components><component objectid="2" '
+            'transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
+            ' </resources>\n <build><item objectid="3" transform="1 0 0 0 1 0 0 0 1 10 0 5"/></build>',
+        ),
+    )
+    with pytest.raises(ThreeMFError, match=r"object 2 has <components>: components go only one level"):
+        read_project_objects(path)
+
+
 # ---------------------------------------------------------------- fitting
 
 
@@ -198,6 +328,70 @@ def test_swap_replaces_every_copy(tmp: LocalPath) -> None:
     report = swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
     assert report.objects == 2
     assert close(read_mesh(project).size(), (3, 3, 3))  # one mesh: every copy has it
+
+
+def test_swap_of_agreeing_copies(tmp: LocalPath) -> None:
+    part, new = box((-1, -1, -1), (1, 1, 1)), box((0, 0, 0), (3, 3, 3))
+    single, copies = tmp / "single.3mf", tmp / "copies.3mf"
+    copies_project(single, part, [IDENTITY_AT.format(x=0, y=0, z=1)])
+    copies_project(copies, part, [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=1)])
+
+    report = swap_mesh(copies, new)
+
+    assert report.objects == 2  # instances: one per placement, not per mesh file
+    swap_mesh(single, new)
+    assert _entries(copies)["3D/Objects/object_1.model"] == _entries(single)["3D/Objects/object_1.model"]
+    objects = read_project_objects(copies)
+    assert all(math.isclose(min(o.world.apply(v)[2] for v in o.mesh.vertices), 0, abs_tol=1e-6) for o in objects)
+    assert close(read_mesh(copies).size(), (3, 3, 3))
+
+
+def test_swap_of_agreeing_components(tmp: LocalPath) -> None:
+    part, new = box((-1, -1, -1), (1, 1, 1)), box((0, 0, 0), (3, 3, 3))
+    single, shared = tmp / "single.3mf", tmp / "shared.3mf"
+    shared_child_project(single, part, [IDENTITY_AT.format(x=0, y=0, z=1)])
+    shared_child_project(shared, part, [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=1)])
+
+    report = swap_mesh(shared, new)
+
+    assert report.objects == 2  # instances: one per component placement
+    swap_mesh(single, new)
+    assert _entries(shared)["3D/Objects/object_1.model"] == _entries(single)["3D/Objects/object_1.model"]
+
+
+def test_swap_rejects_copies_at_different_heights(tmp: LocalPath) -> None:
+    project = tmp / "stacked.3mf"
+    multi_item_project(
+        project,
+        box((-1, -1, -1), (1, 1, 1)),
+        [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=51)],
+    )
+    before = _entries(project)
+    with pytest.raises(ThreeMFError, match="differ by more than an XY shift"):
+        swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
+    assert _entries(project) == before
+
+
+def test_swap_rejects_copies_with_different_rotations(tmp: LocalPath) -> None:
+    project = tmp / "rotated.3mf"
+    shared_child_project(
+        project,
+        box((-1, -1, -1), (1, 1, 1)),
+        [IDENTITY_AT.format(x=0, y=0, z=1), ROT_X_90.format(x=50, y=0, z=1)],
+    )
+    before = _entries(project)
+    with pytest.raises(ThreeMFError, match="differ by more than an XY shift"):
+        swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
+    assert _entries(project) == before
+
+
+def test_swap_of_nested_components_is_an_error(tmp: LocalPath) -> None:
+    project = tmp / "chain.3mf"
+    nested_components_project(project, box((-1, -1, -1), (1, 1, 1)))
+    before = _entries(project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: .*components go only one level"):
+        swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
+    assert _entries(project) == before
 
 
 def test_swap_refuses_projects_with_different_objects(tmp: LocalPath) -> None:

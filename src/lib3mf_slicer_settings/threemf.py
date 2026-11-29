@@ -45,6 +45,7 @@ SOURCE_FILE_RE = re.compile(r'(key="source_file"\s+value=")([^"]*)(")')
 # Absolute paths of macOS, Linux and Windows home folders / drives.
 ABSOLUTE_PATH_RE = re.compile(r'(?:/Users/|/home/|\b[A-Za-z]:\\)[^"<>\r\n]*')
 SAME_SIZE_TOLERANCE = 0.01  # mm
+PLACEMENT_TOLERANCE = 1e-9  # how close two placements of one object must be to count as the same, beyond an XY shift
 
 
 # ---------------------------------------------------------------- meshes
@@ -246,10 +247,10 @@ class _ParsedObject(NamedTuple):
     painted: bool
 
 
-def _mesh_objects(model_xml: bytes, name: str) -> list[_ParsedObject]:
-    """Every object of the model file `name` that has a mesh."""
+def _mesh_objects(model: ET.Element, name: str) -> list[_ParsedObject]:
+    """Every object of the model `model` (parsed from the model file `name`) that has a mesh."""
     found: list[_ParsedObject] = []
-    for obj in _xml(model_xml, name).iter(_q("object")):
+    for obj in model.iter(_q("object")):
         mesh = obj.find(_q("mesh"))
         if mesh is None:
             continue
@@ -288,38 +289,66 @@ class _MeshObject:
 
 
 def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[_MeshObject]:
+    """The mesh objects of the 3MF `contents`: one per placement (a build item, or a component of
+    a placed parent), following components one level deep to the model files they reference."""
     root_name = _root_model_name(contents)
     root = _xml(_entry(contents, root_name, "the root model"), root_name)
-    items = {i.get("objectid", ""): Affine.parse(i.get("transform")) for i in root.iter(_q("item"))}
-    parents: dict[_ChildKey, _Parent] = {}
+    items: dict[str, list[Affine]] = {}  # one transform per <item> of each root-model object id
+    for i in root.iter(_q("item")):
+        items.setdefault(i.get("objectid", ""), []).append(Affine.parse(i.get("transform")))
+    parents: dict[_ChildKey, list[_Parent]] = {}  # one entry per <component> that references a child
+    parent_ids = {o.get("id", "") for o in root.iter(_q("object")) if o.find(_q("components")) is not None}
     for obj in root.iter(_q("object")):
         for comp in obj.iter(_q("component")):
-            path = comp.get(_q("path", PROD_NS), "/" + root_name).lstrip("/")
-            parents[_ChildKey(path, comp.get("objectid", ""))] = _Parent(
-                obj.get("id", ""), Affine.parse(comp.get("transform"))
+            child_file = comp.get(_q("path", PROD_NS), "/" + root_name).lstrip("/")
+            child_id = comp.get("objectid", "")
+            if child_file == root_name and child_id in parent_ids:
+                raise ThreeMFError(f"object {child_id} has <components>: components go only one level")
+            parents.setdefault(_ChildKey(child_file, child_id), []).append(
+                _Parent(obj.get("id", ""), Affine.parse(comp.get("transform")))
             )
 
     model_files = sorted({root_name, *(child.file for child in parents)})
     objects: list[_MeshObject] = []
     for name in model_files:
         data = _entry(contents, name, "the root model" if name == root_name else "a component of the root model")
-        for parsed in _mesh_objects(data, name):
-            world = Affine()
-            key = _ChildKey(name, parsed.id)
-            if key in parents:
-                parent = parents[key]
-                world = parent.transform.then(items.get(parent.id, Affine()))
-            elif name == root_name and parsed.id in items:
-                world = items[parsed.id]
-            objects.append(_MeshObject(name, parsed.id, parsed.mesh, parsed.painted, world))
+        model = _xml(data, name)
+        if name != root_name and next(model.iter(_q("components")), None) is not None:
+            raise ThreeMFError(f"{name} has <components>: components go only one level")
+        for parsed in _mesh_objects(model, name):
+            for world in _placements(parsed, name, root_name, items, parents):
+                objects.append(_MeshObject(name, parsed.id, parsed.mesh, parsed.painted, world))
     return objects
+
+
+def _placements(
+    parsed: _ParsedObject,
+    file: str,
+    root_name: str,
+    items: Mapping[str, list[Affine]],
+    parents: Mapping[_ChildKey, list[_Parent]],
+) -> list[Affine]:
+    """Every world transform that places the mesh object `parsed` of model file `file` on the
+    plate: one per build item of the object itself (root model only), and one per build item of
+    each parent that references it with a component. ThreeMFError when nothing places it."""
+    worlds: list[Affine] = list(items.get(parsed.id, [])) if file == root_name else []
+    for parent in parents.get(_ChildKey(file, parsed.id), []):
+        parent_items = items.get(parent.id, [])
+        if not parent_items:
+            raise ThreeMFError(f"object {parent.id} in {root_name} is not placed")
+        worlds += [parent.transform.then(item) for item in parent_items]
+    if not worlds:
+        raise ThreeMFError(f"object {parsed.id} in {file} is not placed")
+    return worlds
 
 
 def read_project_objects(path: StrPath) -> list[_MeshObject]:
     """The mesh objects of the 3MF at `path` (a plain one or a slicer project), following the
-    components to the model files they reference: each with its mesh in local coordinates, and
-    the transform that places it on the plate. A 3MF with malformed XML, or that names a missing
-    entry, is a ThreeMFError."""
+    components to the model files they reference: one object per placement — one per build item
+    of an object, and one per component of a placed parent, so copies of one mesh each count —
+    each with its mesh in local coordinates and the transform that places it on the plate. A 3MF
+    with malformed XML, that names a missing entry, whose components go more than one level deep,
+    or that has an object no build item places, is a ThreeMFError."""
     package = read_package(path)
     try:
         return _find_mesh_objects(package.contents)
@@ -349,7 +378,8 @@ class SwapReport:
     """What swap_mesh changed, as data to word the outcome with."""
 
     objects: int
-    """How many objects had their mesh replaced."""
+    """How many objects had their mesh replaced: one per placement, so copies of one object
+    (several build items or components for it) each count."""
     old_size: Vec
     """The bounding-box size the replaced meshes shared."""
     new_size: Vec
@@ -419,11 +449,42 @@ def _check_same_shape(objects: list[_MeshObject]) -> Vec:
     return sizes[0]
 
 
+def _xy_equivalent(a: Affine, b: Affine) -> bool:
+    """Whether `a` and `b` place an object the same way, up to a shift in the XY plane: the same
+    rotation and scale, and the same height."""
+    return (
+        all(abs(x - y) <= PLACEMENT_TOLERANCE for x, y in zip(a.m[:9], b.m[:9]))
+        and abs(a.m[11] - b.m[11]) <= PLACEMENT_TOLERANCE
+    )
+
+
+def _check_placements_agree(objects: list[_MeshObject]) -> None:
+    """ThreeMFError when the placements of one object differ by more than an XY shift: one fitted
+    mesh can't serve copies at different heights, rotations or scales."""
+    worlds: dict[_ChildKey, list[Affine]] = {}
+    for obj in objects:
+        worlds.setdefault(_ChildKey(obj.file, obj.id), []).append(obj.world)
+    for key, placements in worlds.items():
+        if any(not _xy_equivalent(placements[0], w) for w in placements[1:]):
+            raise ThreeMFError(
+                f"object {key.id} in {key.file} is placed {len(placements)} ways that differ by more "
+                "than an XY shift (rotation, scale or height); can't fit one mesh to them all. "
+                "Re-import the STL in the slicer instead."
+            )
+
+
 def _swapped_entries(package: Package, objects: list[_MeshObject], new: Mesh) -> dict[str, str]:
     """The new texts of the model files of `objects` with their mesh replaced by `new` (fitted),
-    and of model_settings.config (if any) with source_offset_* set to the centre of `new`."""
+    and of model_settings.config (if any) with source_offset_* set to the centre of `new`.
+    `objects` holds one entry per placement; their placements were checked to agree, so an object
+    is spliced once whatever its copies."""
     texts: dict[str, str] = {}
+    spliced: set[_ChildKey] = set()
     for obj in objects:
+        key = _ChildKey(obj.file, obj.id)
+        if key in spliced:  # another placement of an already-spliced object: it shares the fitted mesh
+            continue
+        spliced.add(key)
         text = texts.get(obj.file)
         if text is None:  # the file's first object: the model text the 3MF stores now
             text = package.strict_text(obj.file)
@@ -439,14 +500,18 @@ def _swapped_entries(package: Package, objects: list[_MeshObject], new: Mesh) ->
 def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     """Replaces the mesh of every object of the slicer project at `project` with `new`, and writes
     the file in place: the settings, plate placement and thumbnails are kept, and the
-    `source_offset_*` records of model_settings.config are set to the new mesh's centre. Raises
-    ThreeMFError when the project has no mesh objects, or its objects don't share one bounding-box
-    size (within SAME_SIZE_TOLERANCE), since it couldn't tell which mesh to replace. Unless `scrub`
-    is False, its `source_file` paths are cut to bare file names, like `scrub_paths`."""
+    `source_offset_*` records of model_settings.config are set to the new mesh's centre. Copies
+    of one object (several build items or components for it) share the fitted mesh, and count one
+    each in the report. Raises ThreeMFError when the project has no mesh objects, its objects
+    don't share one bounding-box size (within SAME_SIZE_TOLERANCE), or the placements of one
+    object differ by more than an XY shift (a copy at another height, or rotated or scaled: one
+    fitted mesh can't serve them) — re-import the STL in the slicer instead. Unless `scrub` is
+    False, its `source_file` paths are cut to bare file names, like `scrub_paths`."""
     package = read_package(project)
     try:
         objects = _find_mesh_objects(package.contents)
         old_size = _check_same_shape(objects)
+        _check_placements_agree(objects)
         texts = _swapped_entries(package, objects, new)
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e

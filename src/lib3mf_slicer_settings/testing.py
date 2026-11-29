@@ -82,10 +82,48 @@ def write_zip(path: StrPath, entries: dict[str, str | bytes]) -> None:
             z.writestr(name, data)
 
 
+def _root_model(resources: str, build: str) -> str:
+    """The root-model text of the fake projects: `resources` (its <object> lines) and `build`
+    (its <item> elements)."""
+    return MODEL_HEAD + resources + f" </resources>\n <build>{build}</build>\n</model>\n"
+
+
+def _object_model(mesh: Mesh, object_id: str, paint: bool = False) -> str:
+    """The model text of a file holding one mesh object, like the fake projects' 3D/Objects/."""
+    return MODEL_HEAD + mesh_xml(mesh, object_id, paint) + " </resources>\n <build/>\n</model>\n"
+
+
+def _model_settings(source_offset: Vec, source_file: str | None) -> str:
+    """The Metadata/model_settings.config text of the fake projects (object 101, one part)."""
+    ox, oy, oz = source_offset
+    source = f'<metadata key="source_file" value="{source_file}"/>' if source_file is not None else ""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<config><object id="101"><part id="1">'
+        f'{source}<metadata key="source_offset_x" value="{ox}"/><metadata key="source_offset_y" value="{oy}"/>'
+        f'<metadata key="source_offset_z" value="{oz}"/></part></object></config>'
+    )
+
+
 def plain_3mf(path: StrPath, mesh: Mesh) -> None:
     """Like OpenSCAD's output: one mesh object in the root model, no settings."""
     model = MODEL_HEAD + mesh_xml(mesh) + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n'
     write_zip(path, {"_rels/.rels": RELS, "3D/3dmodel.model": model})
+
+
+def _shared_child_project(path: StrPath, mesh: Mesh, root: str) -> None:
+    """A Creality-style project: `mesh` as object 1 of 3D/Objects/object_1.model, `root` as its
+    root model, plus the settings files and a thumbnail."""
+    write_zip(
+        path,
+        {
+            "_rels/.rels": RELS,
+            "3D/3dmodel.model": root,
+            "3D/Objects/object_1.model": _object_model(mesh, "1"),
+            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
+            "Metadata/model_settings.config": _model_settings((0.0, 0.0, 0.0), None),
+            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
+        },
+    )
 
 
 def creality_project(
@@ -108,25 +146,83 @@ def creality_project(
             f'objectid="{i}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
         )
         items += f'<item objectid="{parent}" transform="{transform}" printable="1"/>'
-        object_files[f"3D/Objects/object_{i}.model"] = (
-            MODEL_HEAD + mesh_xml(mesh, str(i), paint) + " </resources>\n <build/>\n</model>\n"
-        )
-    root = MODEL_HEAD + resources + f" </resources>\n <build>{items}</build>\n</model>\n"
-    ox, oy, oz = source_offset
-    source = f'<metadata key="source_file" value="{source_file}"/>' if source_file is not None else ""
-    model_settings = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n<config><object id="101"><part id="1">'
-        f'{source}<metadata key="source_offset_x" value="{ox}"/><metadata key="source_offset_y" value="{oy}"/>'
-        f'<metadata key="source_offset_z" value="{oz}"/></part></object></config>'
-    )
+        object_files[f"3D/Objects/object_{i}.model"] = _object_model(mesh, str(i), paint)
     write_zip(
         path,
         {
             "_rels/.rels": RELS,
-            "3D/3dmodel.model": root,
+            "3D/3dmodel.model": _root_model(resources, items),
             **object_files,
             "Metadata/project_settings.config": settings,
-            "Metadata/model_settings.config": model_settings,
+            "Metadata/model_settings.config": _model_settings(source_offset, source_file),
+            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
+        },
+    )
+
+
+def multi_item_project(path: StrPath, mesh: Mesh, item_transforms: Iterable[str]) -> None:
+    """A Creality-style project with one mesh object in 3D/Objects/object_1.model and one parent
+    for it, placed by one build item per transform in `item_transforms`: the same object copied
+    on the plate. No transforms: the parent is left unplaced."""
+    items = "".join(f'<item objectid="101" transform="{t}" printable="1"/>' for t in item_transforms)
+    root = _root_model(
+        '  <object id="101" type="model"><components><component p:path="/3D/Objects/object_1.model" '
+        'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n',
+        items,
+    )
+    _shared_child_project(path, mesh, root)
+
+
+def shared_child_project(path: StrPath, mesh: Mesh, component_transforms: Iterable[str]) -> None:
+    """A Creality-style project whose one root object has one component per transform in
+    `component_transforms`, all referencing the same mesh object of 3D/Objects/object_1.model:
+    several placements of one shared mesh file."""
+    components = "".join(
+        f'<component p:path="/3D/Objects/object_1.model" objectid="1" transform="{t}"/>' for t in component_transforms
+    )
+    root = _root_model(
+        f'  <object id="101" type="model"><components>{components}</components></object>\n',
+        '<item objectid="101" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>',
+    )
+    _shared_child_project(path, mesh, root)
+
+
+def copies_project(path: StrPath, mesh: Mesh, transforms: Iterable[str]) -> None:
+    """A Creality-style project with one shared mesh file (3D/Objects/object_1.model) and one
+    parent object per transform in `transforms`, each placed by its own build item — the shape
+    Creality Print writes for copies of one imported object."""
+    resources, items = "", ""
+    for i, transform in enumerate(transforms, start=1):
+        parent = 100 + i
+        resources += (
+            f'  <object id="{parent}" type="model"><components><component p:path="/3D/Objects/object_1.model" '
+            f'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
+        )
+        items += f'<item objectid="{parent}" transform="{transform}" printable="1"/>'
+    _shared_child_project(path, mesh, _root_model(resources, items))
+
+
+def nested_components_project(path: StrPath, mesh: Mesh) -> None:
+    """A project whose component file has <components> of its own: the root object places object 1
+    of 3D/Objects/object_1.model, which places object 1 of 3D/Objects/object_2.model — a chain of
+    components, which the library rejects."""
+    write_zip(
+        path,
+        {
+            "_rels/.rels": RELS,
+            "3D/3dmodel.model": _root_model(
+                '  <object id="101" type="model"><components><component p:path="/3D/Objects/object_1.model" '
+                'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n',
+                '<item objectid="101" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>',
+            ),
+            "3D/Objects/object_1.model": _root_model(
+                '  <object id="1" type="model"><components><component p:path="/3D/Objects/object_2.model" '
+                'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n',
+                "",
+            ),
+            "3D/Objects/object_2.model": _object_model(mesh, "1"),
+            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
+            "Metadata/model_settings.config": _model_settings((0.0, 0.0, 0.0), None),
             "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
         },
     )
