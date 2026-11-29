@@ -44,7 +44,6 @@ Tri = tuple[int, int, int]
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
-REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 SOURCE_OFFSET_RE = re.compile(r'key="source_offset_([xyz])"\s+value="([^"]*)"')
 # Absolute paths of macOS, Linux and Windows home folders / drives.
 ABSOLUTE_PATH_RE = re.compile(r'(?:/Users/|/home/|\b[A-Za-z]:\\)[^"<>\r\n]*')
@@ -316,16 +315,6 @@ def _parse_model(data: bytes, name: str) -> tuple[ET.Element, dict[ET.Element, t
     return root, spans
 
 
-def _root_model_name(contents: Mapping[str, bytes]) -> str:
-    if "_rels/.rels" not in contents:
-        return DEFAULT_ROOT_MODEL
-    rels = _xml(contents["_rels/.rels"], "_rels/.rels")
-    for rel in rels.iter(_q("Relationship", REL_NS)):
-        if rel.get("Type", "").endswith("/3dmodel"):
-            return rel.get("Target", DEFAULT_ROOT_MODEL).lstrip("/")
-    return DEFAULT_ROOT_MODEL
-
-
 class _ParsedObject(NamedTuple):
     """An object of a model file that has a mesh: its id, its mesh, whether its triangles carry
     paint data, and where its <mesh> element sits in the file's bytes."""
@@ -444,10 +433,11 @@ class MeshObject:
 def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[MeshObject]:
     """The mesh objects of the 3MF `contents`: one per placement (a build item, or a component of
     a placed parent), following components one level deep to the model files they reference, each
-    with the span of its <mesh> element in its file's bytes. A build item or component naming an
-    object its model file doesn't have, or one that is neither a mesh object nor a parent, is a
-    ThreeMFError."""
-    root_name = _root_model_name(contents)
+    with the span of its <mesh> element in its file's bytes. The root model part is always
+    3D/3dmodel.model (the 3MF core spec mandates it), so _rels/.rels is never consulted; a build
+    item or component naming an object its model file doesn't have, or one that is neither a mesh
+    object nor a parent, is a ThreeMFError."""
+    root_name = DEFAULT_ROOT_MODEL
     root, root_spans = _parse_model(_entry(contents, root_name, "the root model"), root_name)
     items: dict[str, list[Affine]] = {}  # one transform per <item> of each root-model object id
     for i in root.iter(_q("item")):

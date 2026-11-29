@@ -14,7 +14,6 @@ from lib3mf_slicer_settings.common import StrPath, ThreeMFError
 from lib3mf_slicer_settings.testing import (
     MINIMAL_SETTINGS_JSON,
     MODEL_HEAD,
-    RELS,
     binary_stl,
     box,
     compact_3mf,
@@ -683,7 +682,7 @@ def _replace_entry(path: LocalPath, name: str, data: str | bytes) -> None:
     write_zip(path, {**_entries(path), name: content})
 
 
-@pytest.mark.parametrize("name", ["_rels/.rels", "3D/3dmodel.model", "3D/Objects/object_1.model"])
+@pytest.mark.parametrize("name", ["3D/3dmodel.model", "3D/Objects/object_1.model"])
 def test_malformed_xml_is_a_threemf_error(tmp: LocalPath, name: str) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
@@ -692,11 +691,12 @@ def test_malformed_xml_is_a_threemf_error(tmp: LocalPath, name: str) -> None:
         read_mesh(path)
 
 
-def test_rels_naming_a_missing_model_is_a_threemf_error(tmp: LocalPath) -> None:
+def test_missing_root_model_is_a_threemf_error(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    _replace_entry(path, "_rels/.rels", RELS.replace("/3D/3dmodel.model", "/3D/missing.model"))
-    with pytest.raises(ThreeMFError, match=r"no 3D/missing\.model entry \(the root model\)"):
+    entries: dict[str, str | bytes] = {name: data for name, data in _entries(path).items() if name != "3D/3dmodel.model"}
+    write_zip(path, entries)
+    with pytest.raises(ThreeMFError, match=r"no 3D/3dmodel\.model entry \(the root model\)"):
         read_mesh(path)
 
 

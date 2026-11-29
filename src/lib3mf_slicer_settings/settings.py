@@ -29,8 +29,8 @@ RESERVED_KEYS = frozenset({DIFFERENT_KEYS, "print_settings_id", "filament_settin
 
 Scalar = str | int | float | bool
 """One setting value as the caller may give it (bools and numbers become strings)."""
-SettingValue = Scalar | list[Scalar] | tuple[Scalar, ...]
-"""A setting the caller sets: one value, or a list/tuple of them (one per extruder/filament)."""
+SettingValue = Scalar | list[Scalar]
+"""A setting the caller sets: one value, or a list of them (one per extruder/filament)."""
 Stored = str | list[str]
 """A setting as the slicers store it: one string, or one per extruder/filament."""
 
@@ -84,12 +84,12 @@ def _new_value(key: str, old: Stored, value: SettingValue) -> Stored:
     if isinstance(old, list):
         if not old:
             raise ThreeMFError(f"{key}: the project stores an empty list for it, so there is nothing to fill")
-        if not isinstance(value, (list, tuple)):
+        if not isinstance(value, list):
             return [_stored(value)] * len(old)  # one value for every extruder / filament
         if len(value) != len(old):
             raise ThreeMFError(f"{key}: expected {len(old)} values (one per extruder/filament), got {len(value)}")
         return [_stored(v) for v in value]
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         raise ThreeMFError(f"{key}: takes a single value, got a list")
     return _stored(value)
 
