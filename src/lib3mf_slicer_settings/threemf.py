@@ -24,6 +24,7 @@ paths name local folders and must not be published, so `scrub_paths` (and `swap_
 
 from __future__ import annotations
 
+import json
 import re
 import struct
 import xml.etree.ElementTree as ET
@@ -47,12 +48,21 @@ Tri = tuple[int, int, int]
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 SOURCE_OFFSET_RE = re.compile(r'key="source_offset_([xyz])"\s+value="([^"]*)"')
-# Runs of text that may hold an absolute path: they start where a path can start — a separator,
-# or a drive letter's colon — never just after a path character ('</tag' is not a path start),
-# and run to the next quote, angle bracket, newline, or comma or semicolon followed by a space
-# (prose list punctuation; a comma inside a path has no space after it). is_absolute() decides
-# which of them are paths.
-PATH_CANDIDATE_RE = re.compile(r'(?<![\w.:/\\~<])(?:[A-Za-z]:|[/\\])(?:[^,;"<>\r\n]|[,;](?![ \t]))*')
+# Runs of text that may hold an absolute path. They start where a path can start, never just
+# after a path character ('</tag' is not a path start), and only with a path's shape: a drive
+# letter, its colon and a separator (C:\, E:/), or one or two separators (UNC), a first folder
+# name of plain name characters and the separator after it (/Users/, /etc/, \\server\). That
+# shape keeps out G-code and template arithmetic — {speed/2.4053*60}, /[layer_count],
+# {(a)/2*(b)/3} — and escaped HTML in descriptions (&lt;/a&gt;): their first "folder" stops at a
+# character no folder name has. A run then goes to the next quote, angle bracket, newline, or
+# comma or semicolon followed by a space (prose list punctuation; a comma inside a path has no
+# space after it). is_absolute() decides which of them are paths.
+PATH_CANDIDATE_RE = re.compile(
+    r'(?<![\w.:/\\~<])(?:[A-Za-z]:[/\\]|[/\\]{1,2}[\w.@~$-]+[/\\])(?:[^,;"<>\r\n]|[,;](?![ \t]))*'
+)
+# A JSON string literal, escapes included. Scanned from the start of a valid JSON text, every
+# match is one whole string: outside strings, JSON has no quote character.
+JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 SAME_SIZE_TOLERANCE = 0.01  # mm
 PLACEMENT_TOLERANCE = 1e-9  # how close two placements of one object must be to count as the same, beyond an XY shift
 
@@ -758,23 +768,50 @@ def _bare_name(path: str) -> str:
 
 def _path_matches(text: str, parts: frozenset[str]) -> list[re.Match[str]]:
     """The runs of `text` that hold an absolute path, as its PATH_CANDIDATE_RE matches that
-    plumbum's LocalPath(...).is_absolute() accepts. Not accepted: a lone separator (the '/' of a
-    self-closing tag), and the 3MF's own part names (`parts`: a `Target` or `p:path` value like
-    /3D/3dmodel.model starts like an absolute path but names an entry of the zip, not a file).
-    LocalPath, not as_path: as_path goes through local.path(), which joins a relative path onto
-    the current directory — every run would come out absolute."""
+    plumbum's LocalPath(...).is_absolute() accepts. Not accepted: the 3MF's own part names
+    (`parts`: a `Target` or `p:path` value like /3D/3dmodel.model starts like an absolute path
+    but names an entry of the zip, not a file). LocalPath, not as_path: as_path goes through
+    local.path(), which joins a relative path onto the current directory — every run would come
+    out absolute."""
     return [
         m
         for m in PATH_CANDIDATE_RE.finditer(text)
-        if len(m.group()) > 1 and m.group()[1:] not in parts and LocalPath(m.group()).is_absolute()
+        if m.group()[1:] not in parts and LocalPath(m.group()).is_absolute()
     ]
 
 
-def _scrubbed_text(text: str, parts: frozenset[str]) -> tuple[str, int]:
+def _scrubbed_plain_text(text: str, parts: frozenset[str]) -> tuple[str, list[str]]:
+    """`text`, read as is, with every absolute path cut to its bare file name, and the paths cut."""
+    matches = _path_matches(text, parts)
+    patches = [(m.start(), m.end(), _bare_name(m.group())) for m in matches]
+    return text_patches(text, patches), [m.group() for m in matches]
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _scrubbed_text(text: str, parts: frozenset[str]) -> tuple[str, list[str]]:
     """`text` with every absolute path cut to its bare file name — the write side of what
-    `private_paths` reports — and how many were cut."""
-    patches = [(m.start(), m.end(), _bare_name(m.group())) for m in _path_matches(text, parts)]
-    return text_patches(text, patches), len(patches)
+    `private_paths` reports — and the paths cut. A JSON text (a slicer's project_settings.config)
+    is scanned string value by string value, decoded: in the raw text an escape is a backslash
+    — a newline in a G-code value is backslash + n — and would read as a Windows separator, while
+    a real Windows path is doubled up (C:\\\\Users). Only a string holding a path is re-encoded;
+    the rest of the text is left byte for byte."""
+    if not _is_json(text):
+        return _scrubbed_plain_text(text, parts)
+    patches: list[tuple[int, int, str]] = []
+    found: list[str] = []
+    for literal in JSON_STRING_RE.finditer(text):
+        scrubbed, paths = _scrubbed_plain_text(json.loads(literal.group()), parts)
+        if paths:
+            patches.append((literal.start(), literal.end(), json.dumps(scrubbed, ensure_ascii=False)))
+            found += paths
+    return text_patches(text, patches), found
 
 
 def _utf8_entries(package: Package, texts: Mapping[str, str] = {}) -> Iterator[tuple[str, str]]:
@@ -800,10 +837,10 @@ def _scrubbed_entries(package: Package, texts: Mapping[str, str]) -> tuple[dict[
     changed = 0
     parts = frozenset(package.contents)
     for name, text in _utf8_entries(package, texts):
-        patched, count = _scrubbed_text(text, parts)
-        if count:
+        patched, paths = _scrubbed_text(text, parts)
+        if paths:
             scrubbed[name] = patched
-            changed += count
+            changed += len(paths)
     return scrubbed, changed
 
 
@@ -816,7 +853,7 @@ def private_paths(path: StrPath) -> list[str]:
     parts = frozenset(package.contents)
     found: list[str] = []
     for name, text in _utf8_entries(package):
-        found += [f"{name}: {match}" for match in sorted({m.group() for m in _path_matches(text, parts)})]
+        found += [f"{name}: {match}" for match in sorted(set(_scrubbed_text(text, parts)[1]))]
     return found
 
 

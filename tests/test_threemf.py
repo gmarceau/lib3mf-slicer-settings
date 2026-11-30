@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable
@@ -944,7 +945,9 @@ def test_scrub_paths_leaves_relative_source_files_alone(tmp: LocalPath) -> None:
     assert zip_entries(project) == before
 
 
-@pytest.mark.parametrize("source", ["/etc/creality_cache/part.3mf", "E:/parts/part.3mf"])
+@pytest.mark.parametrize(
+    "source", ["/etc/creality_cache/part.3mf", "E:/parts/part.3mf", "\\\\fileserver\\share\\part.3mf"]
+)
 def test_scrub_paths_cuts_absolute_paths_outside_the_home_folders(tmp: LocalPath, source: str) -> None:
     """The old regex matched only home folders and backslash drives; plumbum's is_absolute()
     decides now, so any absolute path counts on both sides — /etc as much as /Users, and a
@@ -966,6 +969,78 @@ def test_scrub_paths_leaves_the_3mfs_own_part_names_alone(tmp: LocalPath) -> Non
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     _replace_entry(project, "Metadata/notes.txt", "swap /3D/3dmodel.model, keep /Metadata/plate_1.png\n")
+    before = zip_entries(project)
+    assert private_paths(project) == []
+    assert scrub_paths(project) == 0
+    assert zip_entries(project) == before
+
+
+GCODE_SETTINGS: dict[str, object] = {
+    "change_filament_gcode": "M620 S[next_extruder]A\nG1 E23.7 F{flush_volumetric_speeds[previous_extruder]/2.4053*60}\n"
+    "G1 E{90 * 0.02} F60\nG1 E{90 * 0.18} F{filament_max_volumetric_speed[initial_extruder]/2.4053*60}\n",
+    "layer_change_gcode": "\n;===== wipe nozzle =====\nM991 S0 P{layer_num} ;notify layer change\nM73 L{layer_num}/[total_layer_count]\n",
+    "machine_end_gcode": "{if max_layer_z < 100}\nG0 Z{max_layer_z + 0.8} F900\n{endif}\n\n"
+    "G1 X135 E.3742  F{outer_wall_volumetric_speed/(0.3*0.5)/4*60}\nG1 E{(a)/2*(b)/3}\n",
+    "volumetric_speed_coefficients": "0,0\n0.2,0.4444\n0.4,0.6145\n10,1",
+    "filament_start_gcode": ["; filament start gcode\n\n\nM106 P3 S180\n", "\n"],
+}
+
+
+def test_scrub_paths_leaves_gcode_and_tables_alone(tmp: LocalPath) -> None:
+    """A slicer's project_settings.config is JSON full of G-code and lookup tables: division
+    ({speed/2.4053*60}, /[total_layer_count]) and, in the raw text, newlines written backslash +
+    n — before numbers (\\n0.2,0.4444) and G-code alike. None of it is a path: neither side
+    reports it, and the scrub leaves the file byte-identical (cutting them would corrupt the
+    printer's G-code)."""
+    project = tmp / "proj.3mf"
+    creality_project(
+        project,
+        [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))],
+        settings=json.dumps(GCODE_SETTINGS, indent=4),
+    )
+    before = zip_entries(project)
+    assert private_paths(project) == []
+    assert scrub_paths(project) == 0
+    assert zip_entries(project) == before
+
+
+def test_scrub_paths_cuts_paths_in_json_string_values(tmp: LocalPath) -> None:
+    """In JSON, paths are read from the decoded string values — a Windows path's backslashes are
+    doubled in the raw text — and reported as they decode. The scrub re-encodes only the strings
+    that held a path; every other value keeps its bytes."""
+    project = tmp / "proj.3mf"
+    windows = "C:\\Users\\someone\\x\\part.3mf"
+    settings = {
+        **GCODE_SETTINGS,
+        "printer_notes": f"; G-code\nimported from {windows}\nM400",
+        "filament_settings_id": [f"{MAC_SOURCE}"],
+    }
+    creality_project(
+        project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], settings=json.dumps(settings, indent=4)
+    )
+    assert private_paths(project) == [
+        f"Metadata/project_settings.config: {MAC_SOURCE}",
+        f"Metadata/project_settings.config: {windows}",
+    ]
+
+    assert scrub_paths(project) == 2
+
+    assert private_paths(project) == []
+    scrubbed = {**settings, "printer_notes": "; G-code\nimported from part.3mf\nM400", "filament_settings_id": ["part.3mf"]}
+    assert zip_entries(project)["Metadata/project_settings.config"].decode() == json.dumps(scrubbed, indent=4)
+
+
+def test_scrub_paths_leaves_escaped_html_alone(tmp: LocalPath) -> None:
+    """A model's description is HTML escaped twice over (&amp;lt;/a&amp;gt;): its closing tags
+    start with a '/' after a ';', but '/a&amp' has no path shape."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    _replace_entry(
+        project,
+        "Metadata/notes.txt",
+        "&amp;lt;li&amp;gt;Channels: &amp;lt;a href=&amp;#34;x&amp;#34;&amp;gt;here&amp;lt;/a&amp;gt;"
+        "&amp;lt;/li&amp;gt;&amp;lt;/ul&amp;gt;&amp;lt;p&amp;gt;&amp;lt;strong&amp;gt;22 mm&amp;lt;/strong&amp;gt;&amp;lt;/p&amp;gt;\n",
+    )
     before = zip_entries(project)
     assert private_paths(project) == []
     assert scrub_paths(project) == 0
