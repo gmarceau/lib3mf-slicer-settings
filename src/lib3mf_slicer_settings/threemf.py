@@ -33,8 +33,6 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
-import pydash as py_
-
 from plumbum.path.local import LocalPath
 
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, PROJECT_SETTINGS, Package, read_package, write_package
@@ -63,7 +61,6 @@ PATH_CANDIDATE_RE = re.compile(
 # A JSON string literal, escapes included. Scanned from the start of a valid JSON text, every
 # match is one whole string: outside strings, JSON has no quote character.
 JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
-SAME_SIZE_TOLERANCE = 0.01  # mm
 PLACEMENT_TOLERANCE = 1e-9  # how close two placements of one object must be to count as the same, beyond an XY shift
 
 
@@ -111,17 +108,18 @@ def _scale(a: Vec, k: float) -> Vec:
 
 def read_mesh(path: StrPath) -> Mesh:
     """Reads the single mesh of an STL or a 3MF: a plain one (e.g. written by OpenSCAD), or a slicer
-    project whose objects all have that same mesh (copies), in its local coordinates. ThreeMFError
-    when the suffix is neither .stl nor .3mf, the 3MF has no mesh object, or its objects don't
-    all share one mesh."""
+    project holding one mesh object, placed any number of times (copies), in its local
+    coordinates. ThreeMFError when the suffix is neither .stl nor .3mf, or the 3MF holds no mesh
+    object or several (e.g. a part cut in two in the slicer)."""
     suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
         return read_stl(path)
     if suffix == ".3mf":
-        meshes = [o.mesh for o in read_project_objects(path)]
-        if not meshes or any(m != meshes[0] for m in meshes[1:]):
-            raise ThreeMFError(f"{path}: expected 1 mesh object (or identical copies), found {len(meshes)}")
-        return meshes[0]
+        objects = read_project_objects(path)  # its errors already name `path`
+        try:
+            return _one_mesh_object(objects).mesh
+        except ThreeMFError as e:
+            raise ThreeMFError(f"{path}: {e}") from e
     raise ThreeMFError(f"{path}: not an .stl or .3mf")
 
 
@@ -613,17 +611,20 @@ def _update_source_offsets(config_text: str, center: Vec) -> str:
     return text_patches(config_text, patches)
 
 
-def _check_same_shape(objects: list[MeshObject]) -> Vec:
-    """The bounding box size shared by `objects`. ThreeMFError if there are none, or they differ."""
+def _one_mesh_object(objects: list[MeshObject]) -> MeshObject:
+    """The first of `objects`, when they are all placements of one mesh object — one object id
+    of one model file, placed any number of times (copies). ThreeMFError, naming the objects,
+    when there are none, or there are several: e.g. a part cut in two in the slicer, or a part
+    added. read_mesh and the swap both apply this rule, so they agree on what one part is."""
     if not objects:
         raise ThreeMFError("no mesh objects")
-    sizes = [o.mesh.size() for o in objects]
-    if any(max(abs(a - b) for a, b in zip(s, sizes[0])) > SAME_SIZE_TOLERANCE for s in sizes[1:]):
+    names = list(dict.fromkeys(f"object {o.id} in {o.file}" for o in objects))
+    if len(names) > 1:
         raise ThreeMFError(
-            f"has {len(objects)} objects of different shapes; "
-            "can't tell which one to replace. Re-import the STL in the slicer instead."
+            f"holds {len(names)} mesh objects ({', '.join(names)}), not one part: was it cut, or a "
+            "part added, in the slicer? Restore the project, or re-save it from a fresh build."
         )
-    return sizes[0]
+    return objects[0]
 
 
 def _xy_equivalent(a: Affine, b: Affine) -> bool:
@@ -635,61 +636,34 @@ def _xy_equivalent(a: Affine, b: Affine) -> bool:
     )
 
 
-def _check_placements_agree(objects: list[MeshObject]) -> None:
-    """ThreeMFError when the placements of one object differ by more than an XY shift: one fitted
-    mesh can't serve copies at different heights, rotations or scales."""
-    worlds: dict[_ChildKey, list[Affine]] = {}
-    for obj in objects:
-        worlds.setdefault(_ChildKey(obj.file, obj.id), []).append(obj.world)
-    for key, placements in worlds.items():
-        if any(not _xy_equivalent(placements[0], w) for w in placements[1:]):
-            raise ThreeMFError(
-                f"object {key.id} in {key.file} is placed {len(placements)} ways that differ by more "
-                "than an XY shift (rotation, scale or height); can't fit one mesh to them all. "
-                "Re-import the STL in the slicer instead."
-            )
-
-
-class _SwapEntry(NamedTuple):
-    """One splice of the swap: the fitted mesh for an object of a model file, written over the
-    span of that object's <mesh> element."""
-
-    file: str
-    id: str
-    mesh: Mesh
-    span: tuple[int, int]
-
-
 @dataclass(frozen=True)
 class _SwapPlan:
     """Everything swap_mesh writes, computed from the parsed objects and the new mesh alone: the
-    fitted meshes — one per object (its copies share it), each with the span it replaces — the
-    new mesh's centre for model_settings.config, and the report to return."""
+    fitted mesh and the model file and span it replaces (the copies share it), the new mesh's
+    centre for model_settings.config, and the report to return."""
 
-    entries: list[_SwapEntry]
+    file: str
+    span: tuple[int, int]
+    mesh: Mesh
     center: Vec
     report: SwapReport
 
 
 def _swap_plan(objects: list[MeshObject], new: Mesh) -> _SwapPlan:
-    """The plan of swapping `new` into every object of `objects` (one per placement): pure
-    computation over what the parse found — no file is read or written, so rendering the plan is
-    nothing but decoding and splicing. ThreeMFError when there are no objects, their bounding
-    boxes differ (which one would be replaced?), or the placements of one object differ by more
-    than an XY shift (one fitted mesh can't serve copies at other heights or orientations)."""
-    old_size = _check_same_shape(objects)
-    _check_placements_agree(objects)
-    entries: list[_SwapEntry] = []
-    spliced: set[_ChildKey] = set()
-    for obj in objects:  # one entry per (file, object id): the copies share the fitted mesh
-        key = _ChildKey(obj.file, obj.id)
-        if key in spliced:
-            continue
-        spliced.add(key)
-        entries.append(_SwapEntry(obj.file, obj.id, fit_mesh(obj.mesh, new, obj.world), obj.mesh_span))
-    return _SwapPlan(
-        entries, new.center(), SwapReport(len(objects), old_size, new.size(), py_.some(objects, lambda o: o.painted))
-    )
+    """The plan of swapping `new` into the one mesh object `objects` place (one per placement):
+    pure computation over what the parse found — no file is read or written, so rendering the
+    plan is nothing but decoding and splicing. ThreeMFError when there is not exactly one mesh
+    object, or its placements differ by more than an XY shift (one fitted mesh can't serve copies
+    at other heights, rotations or scales)."""
+    obj = _one_mesh_object(objects)
+    if any(not _xy_equivalent(obj.world, o.world) for o in objects[1:]):
+        raise ThreeMFError(
+            f"object {obj.id} in {obj.file} is placed {len(objects)} ways that differ by more "
+            "than an XY shift (rotation, scale or height); can't fit one mesh to them all. "
+            "Re-import the STL in the slicer instead."
+        )
+    report = SwapReport(len(objects), obj.mesh.size(), new.size(), obj.painted)
+    return _SwapPlan(obj.file, obj.mesh_span, fit_mesh(obj.mesh, new, obj.world), new.center(), report)
 
 
 def _char_span(raw: bytes, span: tuple[int, int]) -> tuple[int, int]:
@@ -700,23 +674,16 @@ def _char_span(raw: bytes, span: tuple[int, int]) -> tuple[int, int]:
 
 
 def _render_swaps(package: Package, plan: _SwapPlan) -> dict[str, str]:
-    """The new texts of the entries `plan` changes: each model file with its objects' <mesh> spans
-    spliced — an object is spliced once whatever its copies — and model_settings.config, if any,
-    with source_offset_* set to the new mesh's centre. The only ThreeMFError left is an entry that
-    is not UTF-8 text: the spans come from the parse that found the objects, so a missing object
-    or a mesh-less one can no longer surface here — the parse rejects those first."""
-    texts: dict[str, str] = {}
-    by_file: dict[str, list[_SwapEntry]] = {}
-    for entry in plan.entries:
-        by_file.setdefault(entry.file, []).append(entry)
-    for name, entries in by_file.items():
-        text = package.strict_text(name)
-        if text is None:  # _find_mesh_objects already refused a 3MF without this model file
-            raise ThreeMFError(f"the 3MF has no {name} entry")
-        raw = package.contents[name]
-        # every patch reads only inside its own span, so they are all computed against `text` as
-        # decoded, then spliced back to front: one splice never shifts a span still to come
-        texts[name] = text_patches(text, [_mesh_patch(text, _char_span(raw, e.span), e.mesh) for e in entries])
+    """The new texts of the entries `plan` changes: the model file with the object's <mesh> span
+    spliced, and model_settings.config, if any, with source_offset_* set to the new mesh's
+    centre. The only ThreeMFError left is an entry that is not UTF-8 text: the span comes from
+    the parse that found the object, so a missing object or a mesh-less one can no longer surface
+    here — the parse rejects those first."""
+    text = package.strict_text(plan.file)
+    if text is None:  # _find_mesh_objects already refused a 3MF without this model file
+        raise ThreeMFError(f"the 3MF has no {plan.file} entry")
+    span = _char_span(package.contents[plan.file], plan.span)
+    texts = {plan.file: text_patches(text, [_mesh_patch(text, span, plan.mesh)])}
     model_settings = package.strict_text(MODEL_SETTINGS)
     if model_settings is not None:
         texts[MODEL_SETTINGS] = _update_source_offsets(model_settings, plan.center)
@@ -728,7 +695,7 @@ def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool 
     rendered, scrubbed, and written back to `project` in place. swap_mesh reads `project` and
     calls this; put_3mf hands it the package its slicer detection already read, so dst is read
     once per write, not twice. ThreeMFError, named with `project`, when the plan cannot be
-    computed (no mesh objects, objects of different shapes, placements differing by more than an
+    computed (not exactly one mesh object, placements differing by more than an
     XY shift) or rendered (a model file or model_settings.config that is not UTF-8)."""
     try:
         plan = _swap_plan(_find_mesh_objects(package.contents), new)
@@ -750,8 +717,8 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     fit theirs: centred on the old mesh's bounding-box centre, then lifted so its lowest point
     keeps the old lowest world Z (on the bed). Copies of one object (several build items or
     components for it) share the fitted mesh, and count one each in the report. Raises
-    ThreeMFError when the 3MF has no mesh objects, its objects don't share one bounding-box
-    size (within SAME_SIZE_TOLERANCE), the placements of one object differ by more than an XY
+    ThreeMFError when the 3MF has no mesh objects, it holds several mesh objects (read_mesh's
+    rule: e.g. a part cut in two, or a part added — the file is left untouched), the placements of one object differ by more than an XY
     shift (a copy at another height, or rotated or scaled: one fitted mesh can't serve them —
     re-import the STL in the slicer instead), or a model file to change is not UTF-8 text.
     Unless `scrub` is False, its absolute paths are cut to bare file names, like `scrub_paths`."""
@@ -872,8 +839,9 @@ def scrub_paths(path: StrPath) -> int:
 def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
     """Writes the 3MF `new_3mf` to `dst`. When `dst` is an existing slicer project, only its mesh
     is swapped in place (swap_mesh, settings kept) and its SwapReport is returned; `new_3mf` is
-    read for the swap (read_mesh), so it must be an STL or 3MF holding one mesh (or identical
-    copies). Otherwise `dst` is replaced by a fresh copy of `new_3mf` — its bytes verbatim, not
+    read for the swap (read_mesh), so it must be an STL or 3MF holding one mesh object (placed
+    any number of times). A project that holds several mesh objects (a part cut in two, a part
+    added) is refused with a ThreeMFError, and left untouched. Otherwise `dst` is replaced by a fresh copy of `new_3mf` — its bytes verbatim, not
     validated — and None is returned. A `dst` that exists but isn't a zip is a ThreeMFError, and
     is left untouched. `dst` is read once: the package the slicer detection read is the one
     swapped, not a second read's."""

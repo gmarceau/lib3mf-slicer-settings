@@ -125,7 +125,7 @@ def test_read_plain_3mf(tmp: LocalPath) -> None:
 def test_read_slicer_project(tmp: LocalPath) -> None:
     part = box((-1, -2, -3), (1, 2, 3))
     creality_project(tmp / "one.3mf", [(part, IDENTITY_AT.format(x=130, y=130, z=3))])
-    creality_project(tmp / "copies.3mf", [(part, IDENTITY_AT.format(x=0, y=0, z=3)), (part, ROT_X_90.format(x=50, y=0, z=2))])
+    copies_project(tmp / "copies.3mf", part, [IDENTITY_AT.format(x=0, y=0, z=3), ROT_X_90.format(x=50, y=0, z=2)])
     assert read_mesh(tmp / "one.3mf") == part  # local coordinates, not placed on the plate
     assert read_mesh(tmp / "copies.3mf") == part
 
@@ -136,7 +136,7 @@ def test_read_slicer_project_with_different_meshes_is_an_error(tmp: LocalPath) -
         [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1)),
          (box((-2, -1, -1), (2, 1, 1)), IDENTITY_AT.format(x=50, y=0, z=1))],
     )
-    with pytest.raises(ThreeMFError, match="found 2$"):
+    with pytest.raises(ThreeMFError, match=r"proj\.3mf: holds 2 mesh objects"):
         read_mesh(tmp / "proj.3mf")
 
 
@@ -323,15 +323,6 @@ def test_swap_mesh_keeps_everything_but_the_mesh(tmp: LocalPath) -> None:
     assert math.isclose(min(obj.world.apply(v)[2] for v in obj.mesh.vertices), 0, abs_tol=1e-6)
 
 
-def test_swap_replaces_every_copy(tmp: LocalPath) -> None:
-    project = tmp / "proj.3mf"
-    part = box((-1, -1, -1), (1, 1, 1))
-    creality_project(project, [(part, IDENTITY_AT.format(x=0, y=0, z=1)), (part, IDENTITY_AT.format(x=50, y=0, z=1))])
-    report = swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
-    assert report.objects == 2
-    assert close(read_mesh(project).size(), (3, 3, 3))  # one mesh: every copy has it
-
-
 def test_swap_of_agreeing_copies(tmp: LocalPath) -> None:
     part, new = box((-1, -1, -1), (1, 1, 1)), box((0, 0, 0), (3, 3, 3))
     single, copies = tmp / "single.3mf", tmp / "copies.3mf"
@@ -396,16 +387,24 @@ def test_swap_of_nested_components_is_an_error(tmp: LocalPath) -> None:
     assert zip_entries(project) == before
 
 
-def test_swap_refuses_projects_with_different_objects(tmp: LocalPath) -> None:
-    project = tmp / "proj.3mf"
-    creality_project(
-        project,
-        [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1)),
-         (box((-2, -1, -1), (2, 1, 1)), IDENTITY_AT.format(x=50, y=0, z=1))],
-    )
+def test_swap_refuses_a_cut_part(tmp: LocalPath) -> None:
+    """A part cut in two in the slicer: two mesh objects of one size, one stacked on the other.
+    Before, the new mesh landed whole in both halves."""
+    project, new = tmp / "cut.3mf", tmp / "new.3mf"
+    lower, upper = box((-5, -5, -14), (5, 5, 0)), box((-5, -5, 0), (5, 5, 14))  # same size, different meshes
+    creality_project(project, [(lower, IDENTITY_AT.format(x=0, y=0, z=14)), (upper, IDENTITY_AT.format(x=0, y=0, z=14))])
+    new_mesh = box((0, 0, 0), (10, 10, 28))
+    plain_3mf(new, new_mesh)
     before = zip_entries(project)
-    with pytest.raises(ThreeMFError, match="different shapes"):
-        swap_mesh(project, box((0, 0, 0), (3, 3, 3)))
+    expected = (
+        rf"^{re.escape(str(project))}: holds 2 mesh objects \(object 1 in 3D/Objects/object_1\.model, "
+        r"object 2 in 3D/Objects/object_2\.model\), not one part: was it cut"
+    )
+    with pytest.raises(ThreeMFError, match=expected):
+        swap_mesh(project, new_mesh)
+    assert zip_entries(project) == before
+    with pytest.raises(ThreeMFError, match=expected):
+        put_3mf(new, project)
     assert zip_entries(project) == before
 
 
@@ -555,7 +554,7 @@ def test_swap_splices_only_core_namespace_objects(tmp: LocalPath) -> None:
     assert close(obj.mesh.size(), (3, 3, 3))
 
 
-def test_swap_splices_every_object_of_one_model_file(tmp: LocalPath) -> None:
+def test_swap_refuses_two_objects_of_one_model_file(tmp: LocalPath) -> None:
     path = tmp / "two.3mf"
     part = box((-1, -1, -1), (1, 1, 1))
     plain_3mf_text(
@@ -564,11 +563,10 @@ def test_swap_splices_every_object_of_one_model_file(tmp: LocalPath) -> None:
         + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
     )
 
-    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).objects == 2
-
-    objects = read_project_objects(path)  # both meshes replaced, at their own spans
-    assert len(objects) == 2
-    assert all(close(o.mesh.size(), (3, 3, 3)) for o in objects)
+    before = zip_entries(path)
+    with pytest.raises(ThreeMFError, match=r"holds 2 mesh objects \(object 1 in 3D/3dmodel\.model, object 2 in 3D/3dmodel\.model\)"):
+        swap_mesh(path, box((0, 0, 0), (3, 3, 3)))  # identical meshes, but two objects: not one part
+    assert zip_entries(path) == before
 
 
 def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:

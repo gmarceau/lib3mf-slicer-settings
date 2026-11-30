@@ -93,8 +93,9 @@ print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
 
 ### Mesh swap
 
-`swap_mesh` refuses projects holding several objects of different bounding-box sizes, because it
-can't tell which one to replace. It replaces every copy when they are all the same size. Per-triangle
+`swap_mesh` (and `put_3mf` onto a slicer project) works on a project holding one mesh object,
+placed any number of times: every copy gets the new mesh. A project holding several mesh objects —
+a part cut in two in the slicer, or a part added — is refused, and left untouched. Per-triangle
 painting (supports, seams, colours) can't survive a new mesh; `SwapReport.dropped_paint` tells
 you when it was dropped.
 
