@@ -48,7 +48,8 @@ class Change:
     in sections.py's table (its baseline, plus the installed slicer's profiles when found)."""
     marked: bool
     """Whether the key is listed in different_settings_to_system as changed from the preset:
-    False when the project keeps no such list, or when the key's section isn't known."""
+    False when the project keeps no such list (and names no filament presets to start one by),
+    or when the key's section isn't known."""
 
 
 @dataclass(frozen=True)
@@ -195,11 +196,28 @@ def _joined(slot: str, key: str) -> str:
     return ";".join(py_.uniq([k for k in slot.split(";") if k] + [key]))
 
 
-def _mark_changed(slots: Stored | None, keys: Iterable[str]) -> tuple[list[str] | None, dict[str, bool]]:
+def _preset_slots(config: Mapping[str, Stored]) -> ChangedFromPreset | None:
+    """The project's changed-from-preset list. A slicer saves none when nothing differs from the
+    presets, yet without one it reloads the preset values over the project's on open, so a
+    project that names its filament presets (a list in filament_settings_id) starts from empty
+    slots, one per filament. None: no list, and no filament presets to size one by."""
+    preset = ChangedFromPreset.parse(config.get(DIFFERENT_KEYS))
+    if preset is not None or DIFFERENT_KEYS in config:
+        return preset
+    filaments = config.get("filament_settings_id")
+    if not isinstance(filaments, list) or not filaments:
+        return None
+    return ChangedFromPreset("", [""] * len(filaments), "")
+
+
+def _mark_changed(
+    config: Mapping[str, Stored], keys: Iterable[str]
+) -> tuple[list[str] | None, dict[str, bool]]:
     """The different_settings_to_system slots with `keys` marked as changed from the preset, in
-    the slot of their section (None: the project has no preset list to keep up to date), and, per
-    key, whether it was marked: False when there is no list, or the key's section isn't known."""
-    preset = ChangedFromPreset.parse(slots)
+    the slot of their section (None: no list to keep up to date, or none worth creating as
+    nothing got marked), and, per key, whether it was marked: False when there is no list, or the
+    key's section isn't known."""
+    preset = _preset_slots(config)
     if preset is None:
         return None, dict.fromkeys(keys, False)
     marked: dict[str, bool] = {}
@@ -210,6 +228,8 @@ def _mark_changed(slots: Stored | None, keys: Iterable[str]) -> tuple[list[str] 
         else:
             preset.add(key, section)
             marked[key] = True
+    if DIFFERENT_KEYS not in config and not any(marked.values()):
+        return None, marked
     return preset.to_slots(), marked
 
 
@@ -248,7 +268,7 @@ def _update_config(
         return updated, SettingsReport()
     for key, (_, new) in edits.items():
         updated[key] = new
-    slots, marked = _mark_changed(config.get(DIFFERENT_KEYS), edits)
+    slots, marked = _mark_changed(config, edits)
     if slots is not None:
         updated[DIFFERENT_KEYS] = slots
     return updated, SettingsReport(
@@ -322,16 +342,37 @@ def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, 
         return dump_project_settings(after, trailing_newline=trailing)
     spans = _value_spans(original)
     changed = {key for key, value in after.items() if before.get(key) != value}
-    # every changed key has a span (`before` is this very text parsed, and the one key `after`
-    # can add — different_settings_to_system — already existed as a list); every patch reads only
-    # inside its own value's span, so they are all computed against the original text, and the
-    # splices run back to front, so a changed value never shifts another one's span
+    # every changed key but a new one has a span (`before` is this very text parsed); every patch
+    # reads only inside its own value's span, so they are all computed against the original text,
+    # and the splices run back to front, so a changed value never shifts another one's span
     patches = [
         (start, end, _rendered_value(original, start, end, after[key]))
         for key, (start, end) in spans.items()
         if key in changed
     ]
+    added = [key for key in after if key not in spans]  # only different_settings_to_system
+    if added:
+        patches.append(_added_members(original, spans, {key: after[key] for key in added}))
     return text_patches(original, patches)
+
+
+def _added_members(
+    text: str, spans: Mapping[str, tuple[int, int]], members: Mapping[str, Stored]
+) -> tuple[int, int, str]:
+    """The patch adding `members` after the object's last one (the object is never empty: every
+    key set is already in it), each inline on its own line indented like that last key, or on
+    the same line when the object is written on one line."""
+    last_start, last_end = max(spans.values())
+    line_start = text.rfind("\n", 0, last_start) + 1
+    prefix = text[line_start:last_start]  # '    "last_key": '
+    indent = prefix[: len(prefix) - len(prefix.lstrip(" \t"))]
+    eol = "\r\n" if "\r\n" in text else "\n" if "\n" in text else ""
+    sep = "," + (eol + indent if eol else " ")
+    new = "".join(
+        f"{sep}{json.dumps(key, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)}"
+        for key, value in members.items()
+    )
+    return (last_end, last_end, new)
 
 
 def apply_print_settings(project: StrPath, settings: Mapping[str, SettingValue]) -> SettingsReport:

@@ -325,6 +325,44 @@ def test_multiline_list_values_keep_their_layout(tmp: LocalPath, indent: str, eo
     assert report.changed == {"wall_loops": ("5", "3"), "fan_max_speed": (["90"], ["30"])}
 
 
+def test_starts_the_preset_list_when_the_slicer_saved_none(tmp: LocalPath) -> None:
+    """A project saved with nothing changed from its presets has no different_settings_to_system;
+    without one the slicer reloads the presets over the applied values, so the apply starts it,
+    one slot per filament."""
+    settings = creality_settings(filaments=2)
+    del settings["different_settings_to_system"]
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings_json(settings))
+    report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": 30})
+    assert stored(path)["different_settings_to_system"] == ["wall_loops", "fan_max_speed", "fan_max_speed", ""]
+    assert report.changes["wall_loops"].marked
+    assert zip_entries(path)[SETTINGS].decode() == settings_json(stored(path))  # Creality's formatting
+
+
+def test_adds_the_preset_list_keeping_the_formatting(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    original = '{\r\n  "wall_loops": "5",\r\n  "filament_settings_id": ["PETG"]\r\n}'
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
+    apply_print_settings(path, {"wall_loops": 3})
+    assert zip_entries(path)[SETTINGS].decode() == (
+        '{\r\n  "wall_loops": "3",\r\n  "filament_settings_id": ["PETG"],\r\n'
+        '  "different_settings_to_system": ["wall_loops", "", ""]\r\n}'
+    )
+
+
+def test_no_preset_list_without_filament_presets_or_a_marked_key(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)])  # {"layer_height": "0.2", "wall_loops": "5"}
+    assert not apply_print_settings(path, {"wall_loops": 3}).changes["wall_loops"].marked
+    assert "different_settings_to_system" not in stored(path)
+    path = tmp / "proj2.3mf"
+    creality_project(
+        path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings='{"made_up": "1", "filament_settings_id": ["PETG"]}'
+    )
+    apply_print_settings(path, {"made_up": 2})  # unclassified: nothing to mark, no list started
+    assert "different_settings_to_system" not in stored(path)
+
+
 def test_read_print_settings(tmp: LocalPath) -> None:
     settings = read_print_settings(project(tmp))
     assert settings["wall_loops"] == "2" and settings["fan_max_speed"] == ["90"]
