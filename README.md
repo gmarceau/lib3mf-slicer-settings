@@ -43,12 +43,16 @@ Requires Python 3.12+.
 
 ```python
 from lib3mf_slicer_settings import (
-    is_slicer_project, private_paths, put_3mf, read_mesh, scrub_paths, swap_mesh,
+    Mesh, is_slicer_project, private_paths, put_3mf, read_mesh, scrub_paths, swap_mesh,
 )
 
 # Put a fresh OpenSCAD export into the project saved by the slicer; its settings are kept.
 report = swap_mesh("hanger_print.3mf", read_mesh("hanger.stl"))
 print(report.objects, report.new_size, report.dropped_paint)
+
+# Multi-colour: one filament number per triangle (0 = the object's own), here filament 2 above 10 mm.
+m = read_mesh("hanger.stl")
+swap_mesh("hanger_print.3mf", Mesh(m.vertices, m.triangles, [2 if m.vertices[a][2] > 10 else 0 for a, _, _ in m.triangles]))
 
 # Or: install a freshly generated 3MF at a path. A slicer project there keeps its settings, only
 # its mesh is swapped; anything else is written as a fresh copy of the file (the report is None
@@ -98,6 +102,12 @@ placed any number of times: every copy gets the new mesh. A project holding seve
 a part cut in two in the slicer, or a part added — is refused, and left untouched. Per-triangle
 painting (supports, seams, colours) can't survive a new mesh; `SwapReport.dropped_paint` tells
 you when it was dropped.
+
+- Per-triangle filament colours: give the new mesh `colors` (`Mesh(vertices, triangles,
+  colors=[...])`, one filament number per triangle, 1..32, 0 = unpainted) and `swap_mesh` writes
+  them as the slicer's `paint_color` attribute (`paint_color_code(4) == "1C"`), so the part prints
+  in several colours. `read_mesh` reads whole-triangle paint back into `colors` (None when a
+  triangle is painted in parts).
 
 ## How slicer projects are laid out
 

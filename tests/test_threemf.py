@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from lib3mf_slicer_settings.testing import (
     mesh_xml,
     multi_item_project,
     nested_components_project,
+    paint_color_3mf,
     plain_3mf,
     plain_3mf_text,
     shared_child_project,
@@ -29,10 +31,12 @@ from lib3mf_slicer_settings.testing import (
 )
 from lib3mf_slicer_settings.threemf import (
     CORE_NS,
+    MAX_FILAMENT,
     Affine,
     Mesh,
     Vec,
     fit_mesh,
+    paint_color_code,
     is_slicer_project,
     private_paths,
     put_3mf,
@@ -1081,3 +1085,94 @@ def test_accepts_pathlib_and_str_paths(tmp: LocalPath) -> None:
     binary_stl(str(tmp / "n.stl"), box((0, 0, 0), (2, 2, 2)))
     assert is_slicer_project(Path(project)) and is_slicer_project(str(project))
     assert swap_mesh(Path(project), read_mesh(Path(tmp / "n.stl"))).objects == 1
+
+
+# ---------------------------------------------------------------- per-triangle colours
+
+# Two whole triangles of filament 4 (object 4 of a Creality Print 7.3 multi-colour project), and a
+# triangle split three ways in several colours (the example of OrcaSlicer's colour import).
+WHOLE_FILAMENT_4 = "1C"
+SUBDIVIDED = "1C0C2C0C1C13"
+
+
+@pytest.mark.parametrize(
+    ("filament", "code"),
+    [(1, "4"), (2, "8"), (3, "0C"), (4, "1C"), (5, "2C"), (16, "DC"), (17, "EC"), (18, "0FC"), (32, "EFC")],
+)
+def test_paint_color_code(filament: int, code: str) -> None:
+    assert paint_color_code(filament) == code
+
+
+@pytest.mark.parametrize("filament", [0, -1, MAX_FILAMENT + 1, True])
+def test_paint_color_code_out_of_range(filament: int) -> None:
+    with pytest.raises(ThreeMFError, match="not a whole number"):
+        paint_color_code(filament)
+
+
+def test_mesh_colors_are_validated() -> None:
+    b = box((0, 0, 0), (1, 1, 1))
+    assert Mesh(b.vertices, b.triangles).colors is None
+    with pytest.raises(ThreeMFError, match="12 triangles but 11 colors"):
+        Mesh(b.vertices, b.triangles, [1] * 11)
+    with pytest.raises(ThreeMFError, match="color 33 of triangle 5"):
+        Mesh(b.vertices, b.triangles, [1] * 5 + [33] + [1] * 6)
+    with pytest.raises(ThreeMFError, match="color -1 of triangle 0"):
+        Mesh(b.vertices, b.triangles, [-1] + [1] * 11)
+
+
+def test_fit_mesh_keeps_colors() -> None:
+    old = box((-1, -1, -1), (1, 1, 1))
+    b = box((10, 10, 10), (12, 13, 14))
+    colors = list(range(12))
+    fitted = fit_mesh(old, Mesh(b.vertices, b.triangles, colors), Affine.parse(IDENTITY_AT.format(x=0, y=0, z=1)))
+    assert fitted.colors == colors and fitted.triangles == b.triangles
+
+
+def test_swap_writes_colors_as_paint_color(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    b = box((5, 5, 5), (7, 8, 9))  # moved by the swap: the colours follow the triangles
+    colors = [0, 0, 4, 1, 2, 0, 0, 0, 0, 3, 18, 0]
+    report = swap_mesh(project, Mesh(b.vertices, b.triangles, colors))
+    assert not report.dropped_paint
+
+    (name,) = [n for n in zip_entries(project) if n.startswith("3D/Objects/")]
+    model = ET.fromstring(zip_entries(project)[name])
+    tris = list(model.iter(f"{{{CORE_NS}}}triangle"))
+    assert [t.get("paint_color") for t in tris] == [
+        None, None, "1C", "4", "8", None, None, None, None, "0C", "0FC", None
+    ]
+    assert [(int(t.get("v1", "")), int(t.get("v2", "")), int(t.get("v3", ""))) for t in tris] == b.triangles
+    (obj,) = read_project_objects(project)  # still parses, and reads the colours back
+    assert obj.painted and obj.mesh.colors == colors
+    assert close(obj.mesh.size(), (2, 3, 4))
+
+
+def test_swap_with_colors_over_paint_still_reports_the_dropped_paint(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
+    b = box((0, 0, 0), (2, 2, 2))
+    assert swap_mesh(project, Mesh(b.vertices, b.triangles, [1] * 12)).dropped_paint
+    assert read_mesh(project).colors == [1] * 12
+
+
+def test_read_mesh_reads_whole_triangle_paint(tmp: LocalPath) -> None:
+    path = tmp / "painted.3mf"
+    b = box((0, 0, 0), (1, 1, 1))
+    paint_color_3mf(path, b, [WHOLE_FILAMENT_4, "8", *[None] * 9, "1fc"])
+    assert read_mesh(path).colors == [4, 2, *[0] * 9, 19]
+
+
+def test_read_mesh_has_no_colors_without_paint_color(tmp: LocalPath) -> None:
+    path = tmp / "plain.3mf"
+    paint_color_3mf(path, box((0, 0, 0), (1, 1, 1)), [None] * 12)
+    assert read_mesh(path).colors is None
+    painted = tmp / "supports.3mf"  # support paint is not colour
+    creality_project(painted, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
+    assert read_mesh(painted).colors is None
+
+
+def test_read_mesh_has_no_colors_with_subdivided_paint(tmp: LocalPath) -> None:
+    path = tmp / "subdivided.3mf"
+    paint_color_3mf(path, box((0, 0, 0), (1, 1, 1)), [WHOLE_FILAMENT_4, SUBDIVIDED, *[None] * 10])
+    assert read_mesh(path).colors is None

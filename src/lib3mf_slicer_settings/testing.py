@@ -119,6 +119,19 @@ def plain_3mf_text(path: StrPath, model: str) -> None:
     write_zip(path, {"_rels/.rels": RELS, "3D/3dmodel.model": model})
 
 
+def paint_color_3mf(path: StrPath, mesh: Mesh, codes: list[str | None]) -> None:
+    """A plain 3MF of `mesh` whose triangles carry the `paint_color` values `codes` (one per
+    triangle, None for no attribute) verbatim, as a slicer saves multi-colour paint: whole
+    triangles ("1C") or subdivided ones (longer strings)."""
+    verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in mesh.vertices)
+    tris = "".join(
+        f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' paint_color="{code}"' if code is not None else "") + "/>"
+        for (a, b, c), code in zip(mesh.triangles, codes, strict=True)
+    )
+    obj = f'  <object id="1" type="model"><mesh><vertices>{verts}</vertices><triangles>{tris}</triangles></mesh></object>\n'
+    plain_3mf_text(path, MODEL_HEAD + obj + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+
+
 def compact_3mf(path: StrPath, mesh: Mesh) -> None:
     """A plain 3MF in the compactest dialect: everything on one line, single quotes, no
     indentation, an attribute on the <mesh> itself — nothing the library writes, so a splice that

@@ -20,6 +20,11 @@ more in the package's other text entries (a PrusaSlicer Slic3r_PE.config, a cust
 paths name local folders and must not be published, so `scrub_paths` (and `swap_mesh`, unless
 `scrub=False`) cuts them down to the bare file name wherever they sit — in the same entries
 `private_paths` scans.
+
+A mesh can carry per-triangle filament colours (`Mesh.colors`): swap_mesh writes each painted
+triangle's filament as the `paint_color` attribute the slicers use for multi-colour paint (their
+TriangleSelector serialisation, `paint_color_code`), so the slicer prints the part in those
+colours. Unpainted triangles print with the object's own filament.
 """
 
 from __future__ import annotations
@@ -61,20 +66,58 @@ PATH_CANDIDATE_RE = re.compile(
 # A JSON string literal, escapes included. Scanned from the start of a valid JSON text, every
 # match is one whole string: outside strings, JSON has no quote character.
 JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
+PAINT_COLOR_ATTR = "paint_color"
+MAX_FILAMENT = 32
+"""The highest filament a triangle can be painted with: OrcaSlicer's EnforcerBlockerType::ExtruderMax."""
 PLACEMENT_TOLERANCE = 1e-9  # how close two placements of one object must be to count as the same, beyond an XY shift
 
 
 # ---------------------------------------------------------------- meshes
 
 
+def paint_color_code(filament: int) -> str:
+    """The `paint_color` attribute value that paints a whole (unsplit) triangle with `filament`
+    (1-based), as Creality Print / OrcaSlicer / Bambu Studio write it — their TriangleSelector
+    serialisation, read from the end one hex digit at a time. The low 2 bits of the last digit are
+    the number of split sides (0 here), the high 2 bits the state: filaments 1 and 2 fit there
+    ("4", "8"); 3 says "extended", and the digit before holds filament-3 for filaments 3..17
+    ("0C".."EC"), or F followed (to its left) by filament-18 for 18..32 ("0FC".."EFC").
+    ThreeMFError outside 1..MAX_FILAMENT."""
+    if isinstance(filament, bool) or not isinstance(filament, int) or not 1 <= filament <= MAX_FILAMENT:
+        raise ThreeMFError(f"filament {filament!r} is not a whole number in 1..{MAX_FILAMENT}")
+    if filament < 3:
+        return f"{filament << 2:X}"
+    if filament <= 17:
+        return f"{filament - 3:X}C"
+    return f"{filament - 18:X}FC"
+
+
+_FILAMENT_OF_CODE = {paint_color_code(f): f for f in range(1, MAX_FILAMENT + 1)}
+
+
 @dataclass(frozen=True)
 class Mesh:
-    """A triangle mesh: vertices shared by the triangles, in mm."""
+    """A triangle mesh: vertices shared by the triangles, in mm, with optional per-triangle
+    filament colours."""
 
     vertices: list[Vec]
     """The mesh's points, in mm."""
     triangles: list[Tri]
     """The mesh's triangles, as indices into `vertices`."""
+    colors: list[int] | None = None
+    """One filament number per triangle (1-based, up to MAX_FILAMENT), or 0 for a triangle left
+    unpainted (it prints with the object's own filament); None when the mesh has no colours.
+    swap_mesh writes them as `paint_color` attributes. ThreeMFError at construction when the list
+    is not as long as `triangles`, or holds a value that is not a whole number in 0..MAX_FILAMENT."""
+
+    def __post_init__(self) -> None:
+        if self.colors is None:
+            return
+        if len(self.colors) != len(self.triangles):
+            raise ThreeMFError(f"the mesh has {len(self.triangles)} triangles but {len(self.colors)} colors")
+        for i, c in enumerate(self.colors):
+            if isinstance(c, bool) or not isinstance(c, int) or not 0 <= c <= MAX_FILAMENT:
+                raise ThreeMFError(f"color {c!r} of triangle {i} is not a filament number in 0..{MAX_FILAMENT}")
 
     def bbox(self) -> tuple[Vec, Vec]:
         """The (lowest corner, highest corner) of the axis-aligned bounding box. ThreeMFError when empty."""
@@ -109,7 +152,8 @@ def _scale(a: Vec, k: float) -> Vec:
 def read_mesh(path: StrPath) -> Mesh:
     """Reads the single mesh of an STL or a 3MF: a plain one (e.g. written by OpenSCAD), or a slicer
     project holding one mesh object, placed any number of times (copies), in its local
-    coordinates. ThreeMFError when the suffix is neither .stl nor .3mf, or the 3MF holds no mesh
+    coordinates. A 3MF's whole-triangle `paint_color` paint is read into `colors`; they are None
+    when it has none, or when a triangle is painted in parts (subdivided). ThreeMFError when the suffix is neither .stl nor .3mf, or the 3MF holds no mesh
     object or several (e.g. a part cut in two in the slicer)."""
     suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
@@ -372,6 +416,24 @@ def _triangle(t: ET.Element, oid: str, name: str) -> Tri:
     return (indices[0], indices[1], indices[2])
 
 
+def _colors(tris: list[ET.Element]) -> list[int] | None:
+    """The filament of each <triangle> in `tris` from its `paint_color` (0 when it has none), when
+    every painted one is painted whole; None when none is, or when one is subdivided (painted in
+    parts) or otherwise not a whole-triangle code: per-triangle colours can't express it."""
+    codes = [t.get(PAINT_COLOR_ATTR) for t in tris]
+    if all(code is None for code in codes):
+        return None
+    colors: list[int] = []
+    for code in codes:
+        if code is None:
+            colors.append(0)
+        elif (filament := _FILAMENT_OF_CODE.get(code.upper())) is not None:
+            colors.append(filament)
+        else:
+            return None
+    return colors
+
+
 def _mesh_objects(
     model: ET.Element, name: str, spans: Mapping[ET.Element, tuple[int, int]], wanted: Iterable[str]
 ) -> list[_ParsedObject]:
@@ -404,7 +466,7 @@ def _mesh_objects(
                         f"out of range (the object has {len(vertices)} vertices)"
                     )
         painted = any(set(t.attrib) - {"v1", "v2", "v3"} for t in tris)
-        found.append(_ParsedObject(oid, Mesh(vertices, triangles), painted, spans[mesh]))
+        found.append(_ParsedObject(oid, Mesh(vertices, triangles, _colors(tris)), painted, spans[mesh]))
     for oid in sorted(wanted):
         if oid not in kind:
             raise ThreeMFError(f"object {oid} in {name} is not found")
@@ -568,19 +630,24 @@ class SwapReport:
     """The bounding-box size of the new mesh."""
     dropped_paint: bool
     """Whether a replaced mesh carried per-triangle paint data (supports, seams, colours), which
-    the new mesh does not keep."""
+    the new mesh does not keep. The new mesh's own `colors`, if any, are written regardless."""
 
 
 def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> Mesh:
     """`new` in the old object's coordinates: centred like the old mesh, and lifted through
     `world` so its lowest point keeps the old lowest world Z (on the bed), with `new`'s
-    triangles."""
+    triangles and colours."""
     shift = _sub(old.center(), new.center())
     moved = [_add(v, shift) for v in new.vertices]
     old_min_z = min(world.apply(v)[2] for v in old.vertices)
     new_min_z = min(world.apply(v)[2] for v in moved)
     lift = world.solve_linear((0.0, 0.0, old_min_z - new_min_z))
-    return Mesh([_add(v, lift) for v in moved], new.triangles)
+    return Mesh([_add(v, lift) for v in moved], new.triangles, new.colors)
+
+
+def _paint_attr(filament: int) -> str:
+    """The paint_color attribute (with its leading space) of a triangle of `filament`; none for 0."""
+    return f' {PAINT_COLOR_ATTR}="{paint_color_code(filament)}"' if filament else ""
 
 
 def _mesh_xml(mesh: Mesh, indent: str) -> str:
@@ -589,7 +656,11 @@ def _mesh_xml(mesh: Mesh, indent: str) -> str:
     lines = ["<mesh>", f"{i1}<vertices>"]
     lines += [f'{i2}<vertex x="{f(x)}" y="{f(y)}" z="{f(z)}"/>' for x, y, z in mesh.vertices]
     lines += [f"{i1}</vertices>", f"{i1}<triangles>"]
-    lines += [f'{i2}<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in mesh.triangles]
+    colors = mesh.colors or [0] * len(mesh.triangles)
+    lines += [
+        f'{i2}<triangle v1="{a}" v2="{b}" v3="{c}"{_paint_attr(color)}/>'
+        for (a, b, c), color in zip(mesh.triangles, colors)
+    ]
     lines += [f"{i1}</triangles>", f"{indent}</mesh>"]
     return "\n".join(lines)
 
@@ -716,7 +787,9 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     them, are set to the new mesh's centre. `new` is fitted to each object the way the slicers
     fit theirs: centred on the old mesh's bounding-box centre, then lifted so its lowest point
     keeps the old lowest world Z (on the bed). Copies of one object (several build items or
-    components for it) share the fitted mesh, and count one each in the report. Raises
+    components for it) share the fitted mesh, and count one each in the report. The old mesh's
+    paint is dropped (SwapReport.dropped_paint); `new.colors`, if any, are written as each
+    triangle's `paint_color`. Raises
     ThreeMFError when the 3MF has no mesh objects, it holds several mesh objects (read_mesh's
     rule: e.g. a part cut in two, or a part added — the file is left untouched), the placements of one object differ by more than an XY
     shift (a copy at another height, or rotated or scaled: one fitted mesh can't serve them —
