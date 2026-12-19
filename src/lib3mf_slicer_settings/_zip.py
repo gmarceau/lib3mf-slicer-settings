@@ -62,7 +62,7 @@ def write_package(
     package: Package,
     replace: Mapping[str, str],
     *,
-    add: Mapping[str, str] = {},
+    add: Mapping[str, str] | None = None,
     remove: Iterable[str] = (),
 ) -> None:
     """Writes `package` to `path` (which must exist), with the same entries in the same order,

@@ -358,6 +358,54 @@ def named_project(
     )
 
 
+TWO_PART_COMPONENTS = ("1 0 0 0 1 0 0 0 1 -20 0 0", "1 0 0 0 1 0 0 0 1 20 0 0")
+"""The component transforms of two_part_project's parts, inside their parent."""
+
+
+def two_part_project(path: StrPath, first: Mesh, second: Mesh, placement: str = "1 0 0 0 1 0 0 0 1 128 128 10") -> None:
+    """A Creality Print-style project of one object made of two parts: root object 3, placed by
+    a build item at `placement`, holds two components (TWO_PART_COMPONENTS) to objects 1 (`first`)
+    and 2 (`second`) of 3D/Objects/object_3.model. Its model_settings.config <object id="3"> (named
+    "pair", extruder 1) has a <part> record for each, with its own name ("left", "right"), extruder
+    (1, 2) and source_offset_* ((1, 2, 3), (4, 5, 6)); the plate and <assemble> list object 3."""
+    resources = (
+        '  <object id="3" type="model"><components>'
+        + "".join(
+            f'<component p:path="/3D/Objects/object_3.model" objectid="{k}" transform="{t}"/>'
+            for k, t in enumerate(TWO_PART_COMPONENTS, start=1)
+        )
+        + "</components></object>\n"
+    )
+    child = MODEL_HEAD + mesh_xml(first, "1") + mesh_xml(second, "2") + " </resources>\n <build/>\n</model>\n"
+    parts = "".join(
+        f'    <part id="{k}" subtype="normal_part">\n'
+        f'      <metadata key="name" value="{name}"/>\n'
+        f'      <metadata key="extruder" value="{k}"/>\n'
+        f'      <metadata key="matrix" value="1 0 0 {x} 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
+        f'      <metadata key="source_offset_x" value="{3 * k - 2}"/>\n'
+        f'      <metadata key="source_offset_y" value="{3 * k - 1}"/>\n'
+        f'      <metadata key="source_offset_z" value="{3 * k}"/>\n'
+        "    </part>\n"
+        for k, name, x in ((1, "left", -20), (2, "right", 20))
+    )
+    settings = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <object id="3">\n'
+        '    <metadata key="name" value="pair"/>\n    <metadata key="extruder" value="1"/>\n'
+        f"{parts}  </object>\n" + _plate_and_assemble([3], [placement]) + "</config>\n"
+    )
+    write_zip(
+        path,
+        {
+            "_rels/.rels": RELS,
+            "3D/3dmodel.model": _root_model(resources, f'<item objectid="3" transform="{placement}" printable="1"/>'),
+            "3D/Objects/object_3.model": child,
+            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
+            "Metadata/model_settings.config": settings,
+            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
+        },
+    )
+
+
 PUFF_KIT_PLACEMENT = "1 0 0 0 1 0 0 0 1 121.827389 134.354939 16.875"
 """Where puff_kit_project's build items place both its objects."""
 PUFF_KIT_COMPONENTS = ("1 0 0 0 1 0 0 0 1 38.8700991 0.122049809 -2.875", "1 0 0 0 1 0 0 0 1 -12.4966974 0 0")

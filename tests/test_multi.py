@@ -23,6 +23,8 @@ from lib3mf_slicer_settings.testing import (
     plain_3mf,
     plain_3mf_text,
     puff_kit_project,
+    two_part_project,
+    write_zip,
 )
 from lib3mf_slicer_settings.threemf import (
     Mesh,
@@ -33,6 +35,8 @@ from lib3mf_slicer_settings.threemf import (
     _Remove,
     _Replace,
     _SetAttribute,
+    _XmlEdit,
+    read_mesh,
     read_meshes,
     read_project_objects,
     swap_mesh,
@@ -127,6 +131,33 @@ def test_read_meshes_in_build_order(tmp: LocalPath) -> None:
         read_meshes(tmp / "part.obj")
 
 
+def test_read_mesh_on_two_objects_points_to_read_meshes(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    with pytest.raises(ThreeMFError, match=r"holds 2 mesh objects .* use read_meshes and swap_meshes"):
+        read_mesh(project)
+
+
+@pytest.mark.parametrize("bad", [b"<config>\xff</config>", b"<config>"], ids=["not UTF-8", "not XML"])
+def test_reads_do_without_names_from_a_bad_model_settings(tmp: LocalPath, bad: bytes) -> None:
+    """A read only wants names from model_settings.config: one it can't read gives none, while a
+    swap, which must rewrite it, still refuses it and leaves the file untouched."""
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    write_zip(project, {**zip_entries(project), "Metadata/model_settings.config": bad})
+    assert [o.name for o in read_project_objects(project)] == [None, None]
+    assert [m.size() for m in read_meshes(project)] == [(2, 2, 2), (4, 6, 8)]
+    one = tmp / "one.3mf"
+    creality_project(one, [(A, IDENTITY_AT.format(x=0, y=0, z=1))])
+    write_zip(one, {**zip_entries(one), "Metadata/model_settings.config": bad})
+    assert read_mesh(one).size() == (2, 2, 2)
+
+    before = zip_entries(project)
+    with pytest.raises(ThreeMFError, match=r"Metadata/model_settings\.config is not valid (UTF-8|XML)"):
+        swap_meshes(project, [A, B])
+    assert zip_entries(project) == before
+
+
 # ---------------------------------------------------------------- swap_meshes, N -> N
 
 
@@ -197,6 +228,29 @@ def test_swap_meshes_of_a_puff_kit(tmp: LocalPath) -> None:
     assert [x for c in world_centres(project) for x in c[:2]] == pytest.approx([x for c in centres_before for x in c[:2]])
     assert PUFF_KIT_PLACEMENT in after["3D/3dmodel.model"].decode()
     assert 'p:UUID="00010000-81cb-4c03-9d28-80fed5dfa1dc"' in after["3D/Objects/object_2.model"].decode()
+
+
+def test_swap_meshes_of_two_parts_of_one_parent_sets_each_parts_records(tmp: LocalPath) -> None:
+    """source_offset_* go to the part record whose id is the part's own, not to every part of the
+    parent."""
+    project = tmp / "pair.3mf"
+    two_part_project(project, A, B)
+    before = zip_entries(project)
+    assert [(o.parent, o.id, o.name) for o in read_project_objects(project)] == [("3", "1", "left"), ("3", "2", "right")]
+    lowest_before, centres_before = lowest_world_z(project), world_centres(project)
+
+    report = swap_meshes(project, [box((0, 0, 0), (10, 20, 30)), box((5, 5, 5), (7, 9, 11))])
+
+    assert [(r.objects, r.name) for r in report.objects] == [(1, "left"), (1, "right")]
+    assert [m.size() for m in read_meshes(project)] == [(10, 20, 30), (2, 4, 6)]
+    assert lowest_world_z(project) == pytest.approx(lowest_before)
+    assert [x for c in world_centres(project) for x in c[:2]] == pytest.approx([x for c in centres_before for x in c[:2]])
+    after = zip_entries(project)
+    settings = after["Metadata/model_settings.config"].decode()
+    assert _offsets(settings) == [("x", "5"), ("y", "10"), ("z", "15"), ("x", "6"), ("y", "7"), ("z", "8")]
+    strip = re.compile(r'(key="source_offset_[xyz]" value=")[^"]*"')
+    assert strip.sub(r"\1", settings) == strip.sub(r"\1", before["Metadata/model_settings.config"].decode())
+    assert after["3D/3dmodel.model"] == before["3D/3dmodel.model"]
 
 
 def test_swap_meshes_on_one_object_is_swap_mesh(tmp: LocalPath) -> None:
@@ -333,6 +387,40 @@ def test_edits_after_non_ascii_text_land_in_place() -> None:
     _, spans = _parse_spans(data, "doc", ("metadata",))
     (span,) = spans.values()
     assert _apply_edits(data, [_Replace(span, "  <x/>")], "doc") == '<config>\n  <object id="é"/>\n  <x/>\n</config>\n'
+
+
+def test_insertions_after_one_element_keep_the_order_given() -> None:
+    spans = _spans(DOC)
+    text = _apply_edits(
+        DOC, [_InsertAfter(spans["object:1"], f'<object id="{k}"/>') for k in (3, 4, 5)], "doc"
+    )
+    assert text.endswith('  </object>\n  <object id="3"/>\n  <object id="4"/>\n  <object id="5"/>\n</config>\n')
+
+
+SIBLINGS = b'<model><build><item objectid="1"/><item objectid="2"/></build></model>'
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("remove", '<item objectid="1"/>\n<item objectid="3"/>'),
+        ("replace", '<item objectid="1"/>\n<item objectid="3"/><x/>'),
+        ("set", '<item objectid="1"/>\n<item objectid="3"/><item objectid="9"/>'),
+    ],
+)
+def test_insertion_before_an_edit_of_the_next_sibling_at_the_same_byte(kind: str, expected: str) -> None:
+    """Siblings with no whitespace between them: the insertion after the first ends where the
+    second's edit starts. The insertion comes first, and the edit is applied whole."""
+    _, spans = _parse_spans(SIBLINGS, "doc", ("item",))
+    first, second = sorted(spans.values())
+    assert first[1] == second[0]
+    insert = _InsertAfter(first, '<item objectid="3"/>')
+    kinds: dict[str, _XmlEdit] = {
+        "remove": _Remove(second), "replace": _Replace(second, "<x/>"), "set": _SetAttribute(second, "objectid", "9")
+    }
+    edit = kinds[kind]
+    for edits in ([insert, edit], [edit, insert]):
+        assert _apply_edits(SIBLINGS, edits, "doc") == f"<model><build>{expected}</build></model>"
 
 
 def test_overlapping_edits_are_refused() -> None:

@@ -28,10 +28,15 @@ def format_number(x: float) -> str:
 
 
 def text_patches(text: str, patches: Iterable[tuple[int, int, str]]) -> str:
-    """`text` with each (start, end, replacement) region replaced, spliced back to front — the
-    last region first — so one patch never shifts the offsets of those still to come. The
-    patches may come in any order, but each must be computed against `text` as given, reading
-    only within its own region, and the regions must not overlap."""
-    for start, end, replacement in sorted(patches, key=lambda p: p[0], reverse=True):
-        text = text[:start] + replacement + text[end:]
-    return text
+    """`text` with each (start, end, replacement) region replaced, built front to back from the
+    patches sorted by (start, end), so no patch shifts another's offsets. The patches may come in
+    any order, but each must be computed against `text` as given, reading only within its own
+    region, and the regions must not overlap. Patches at one point keep the order given: several
+    insertions (start == end) at one point come out in that order, and before a region that
+    starts there."""
+    pieces: list[str] = []
+    done = 0
+    for start, end, replacement in sorted(patches, key=lambda p: (p[0], p[1])):  # stable: ties keep their order
+        pieces += [text[done:start], replacement]
+        done = end
+    return "".join(pieces) + text[done:]

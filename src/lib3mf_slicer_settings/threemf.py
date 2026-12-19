@@ -522,7 +522,11 @@ class MeshObject:
     else its <object>'s), else the `name` attribute of the mesh's <object>; None when none."""
 
 
-def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[MeshObject]:
+def _find_mesh_objects(
+    contents: Mapping[str, bytes],
+    root_parse: tuple[ET.Element, Mapping[ET.Element, _Span]] | None = None,
+    settings_names: Mapping[tuple[str, str | None], str] | None = None,
+) -> list[MeshObject]:
     """The mesh objects of the 3MF `contents`, in build order: one per placement (a build item,
     or a component of a placed parent), following components one level deep to the model files
     they reference, each with the span of its <mesh> element in its file's bytes, its parent and
@@ -530,10 +534,13 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[MeshObject]:
     inside each parent: the order the slicer's object list shows. The root model part is always
     3D/3dmodel.model (the 3MF core spec mandates it), so _rels/.rels is never consulted; a build
     item or component naming an object its model file doesn't have, or one that is neither a mesh
-    object nor a parent, is a ThreeMFError, and so is a model_settings.config that is not UTF-8
-    or not XML."""
+    object nor a parent, is a ThreeMFError. The names come from model_settings.config when it can
+    be read (`_settings_names`). `root_parse` (the root model already parsed, its <mesh> spans
+    among its spans) and `settings_names` save swap_meshes a second parse (`_parse_project`)."""
     root_name = DEFAULT_ROOT_MODEL
-    root, root_spans = _parse_model(_entry(contents, root_name, "the root model"), root_name)
+    if root_parse is None:
+        root_parse = _parse_model(_entry(contents, root_name, "the root model"), root_name)
+    root, root_spans = root_parse
     items: dict[str, list[tuple[int, Affine]]] = {}  # each root-model object id: its <item>s (index, transform)
     for index, i in enumerate(root.iter(_q("item"))):
         items.setdefault(i.get("objectid", ""), []).append((index, Affine.parse(i.get("transform"))))
@@ -553,7 +560,8 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[MeshObject]:
     for child in parents:  # the object ids each referenced model file must provide
         wanted.setdefault(child.file, set()).add(child.id)
     model_files = sorted({root_name, *(child.file for child in parents)})
-    settings_names = _settings_names(contents)
+    if settings_names is None:
+        settings_names = _settings_names(contents)
     placed: list[tuple[tuple[int, int], MeshObject]] = []
     for name in model_files:
         if name == root_name:
@@ -578,17 +586,23 @@ def _find_mesh_objects(contents: Mapping[str, bytes]) -> list[MeshObject]:
 
 
 def _settings_names(contents: Mapping[str, bytes]) -> dict[tuple[str, str | None], str]:
-    """The names model_settings.config gives, if the 3MF has one: (object id, part id) for a
-    <part>'s `name` metadata, (object id, None) for an <object>'s own. ThreeMFError when the file
-    is not UTF-8 or not XML."""
+    """The names model_settings.config gives (`_names_in`); none when the 3MF has no such file,
+    or one that is not UTF-8 or not XML: a read that only wants names does not fail on it (a swap,
+    which must rewrite the file, refuses it: `_settings_spans`)."""
     data = contents.get(MODEL_SETTINGS)
     if data is None:
         return {}
     try:
         data.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise ThreeMFError(f"{MODEL_SETTINGS} is not valid UTF-8 ({e})") from e
-    config = _xml(data, MODEL_SETTINGS)
+        config = _xml(data, MODEL_SETTINGS)
+    except (UnicodeDecodeError, ThreeMFError):
+        return {}
+    return _names_in(config)
+
+
+def _names_in(config: ET.Element) -> dict[tuple[str, str | None], str]:
+    """The names model_settings.config (parsed: `config`) gives: (object id, part id) for a
+    <part>'s `name` metadata, (object id, None) for an <object>'s own."""
     names: dict[tuple[str, str | None], str] = {}
     for obj in config.iter("object"):
         oid = obj.get("id", "")
@@ -631,11 +645,15 @@ def _placements(
 
 
 def read_project_objects(path: StrPath) -> list[MeshObject]:
-    """The mesh objects of the 3MF at `path` (a plain one or a slicer project), following the
-    components to the model files they reference: one object per placement — one per build item
-    of an object, and one per component of a placed parent, so copies of one mesh each count —
-    each with its mesh in local coordinates, the transform that places it on the plate, and the
-    span of its <mesh> element in its file's bytes. A 3MF with malformed XML, that names a missing
+    """The mesh objects of the 3MF at `path` (a plain one or a slicer project), in build order
+    (the order of the root model's build items, then of the components inside each parent: the
+    slicer's object list), following the components to the model files they reference: one
+    object per placement — one per build item of an object, and one per component of a placed
+    parent, so copies of one mesh each count — each with its mesh in local coordinates, the
+    transform that places it on the plate, the span of its <mesh> element in its file's bytes,
+    the id of the parent that places it (None for a build item) and its name as the slicer shows
+    it. The names come from model_settings.config; one that is not UTF-8 or not XML gives none
+    (the objects are still read). A 3MF with malformed model XML, that names a missing
     entry, whose components go more than one level deep, that has an object no build item places,
     or that names an object a model file doesn't have, or one with neither a mesh nor components,
     is a ThreeMFError."""
@@ -759,6 +777,35 @@ def _xy_equivalent(a: Affine, b: Affine) -> bool:
     )
 
 
+_ROOT_TAGS = (_q("mesh"), _q("object"), _q("item"), _q("component"))
+"""The elements of the root model whose spans the multi-object swap needs."""
+
+
+@dataclass(frozen=True)
+class _Project:
+    """A package parsed once for a swap: its root model and model_settings.config, each with the
+    spans of the elements the edits touch, and its mesh objects. Every step of swap_meshes reads
+    this instead of parsing the files again."""
+
+    package: Package
+    root: tuple[ET.Element, dict[ET.Element, _Span]]
+    """The root model, with the spans of its <mesh>, <object>, <item> and <component>s."""
+    settings: tuple[ET.Element, dict[ET.Element, _Span]] | None
+    """model_settings.config, with the spans `_settings_spans` gives; None when there is none."""
+    objects: list[MeshObject]
+    """Its mesh objects, in build order (`_find_mesh_objects`)."""
+
+
+def _parse_project(package: Package) -> _Project:
+    """`package` parsed for a swap (`_Project`). ThreeMFError when the root model is missing or
+    not XML, model_settings.config is not UTF-8 or not XML (the swap must rewrite it), or the
+    mesh objects can't be read (`_find_mesh_objects`)."""
+    root = _parse_spans(_entry(package.contents, DEFAULT_ROOT_MODEL, "the root model"), DEFAULT_ROOT_MODEL, _ROOT_TAGS)
+    settings = _settings_spans(package)
+    names = _names_in(settings[0]) if settings is not None else {}
+    return _Project(package, root, settings, _find_mesh_objects(package.contents, root, names))
+
+
 def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool = True) -> SwapReport:
     """The whole swap of one object, minus the read: `new` swapped into the one mesh object of
     `package` (`_swap_edits`, the code swap_meshes runs for each object), rendered, scrubbed, and
@@ -768,10 +815,10 @@ def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool 
     object, placements differing by more than an XY shift) or rendered (a model file or
     model_settings.config that is not UTF-8)."""
     try:
-        objects = _find_mesh_objects(package.contents)
-        _one_mesh_object(objects)
-        (unit,) = _group_units(objects)
-        edits, report = _swap_edits(package, unit, new, None)
+        parsed = _parse_project(package)
+        _one_mesh_object(parsed.objects)
+        (unit,) = _group_units(parsed.objects)
+        edits, report = _swap_edits(parsed, unit, new, None)
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
     _write_edits(project, package, edits, scrub=scrub)
@@ -789,10 +836,7 @@ def _write_edits(project: StrPath, package: Package, edits: _PackageEdits, *, sc
     if scrub:
         scrubbed, _ = _scrubbed_entries(package, texts)
         texts = {**texts, **scrubbed}
-    if edits.add or edits.remove:
-        write_package(project, package, texts, add=edits.add, remove=edits.remove)
-    else:
-        write_package(project, package, texts)
+    write_package(project, package, texts, add=edits.add, remove=edits.remove)
 
 
 def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
@@ -893,7 +937,9 @@ class _Remove:
 
 @dataclass(frozen=True)
 class _InsertAfter:
-    """Insert `text` as a line of its own after the element at `span`, at its indentation."""
+    """Insert `text` as a line of its own after the element at `span`, at its indentation: only
+    the first line of `text` gets that indentation, so a multi-line `text` carries its own for
+    the lines after. Several _InsertAfter of one element come out in the order given."""
 
     span: _Span
     text: str
@@ -916,13 +962,16 @@ _XmlEdit = _Replace | _Remove | _InsertAfter | _SetAttribute
 def _apply_edits(raw: bytes, edits: Sequence[_XmlEdit], name: str) -> str:
     """`raw` (the bytes of entry `name`) decoded as UTF-8, with `edits` applied, each at the
     position the parse found, as if all at once: they may come in any order, but must not
-    overlap (a ThreeMFError naming `name` when they do)."""
+    overlap (a ThreeMFError naming `name` when they do). Edits at one byte keep the order given:
+    two _InsertAfter of one element come out in that order, and an insertion at the end of one
+    element comes before an edit of the next that starts at that same byte (siblings with no
+    whitespace between them)."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as e:
         raise ThreeMFError(f"{name} is not valid UTF-8 ({e})") from e
-    patches = sorted((_edit_patch(raw, edit) for edit in edits), key=lambda p: (p[0], p[1]))
-    for (_, end, _), (start, _, _) in zip(patches, patches[1:]):
+    patches = sorted((_edit_patch(raw, edit) for edit in edits), key=lambda p: (p[0], p[1]))  # stable
+    for (_, end, _), (start, _, _) in zip(patches, patches[1:]):  # an insertion (start == end) touches nothing
         if start < end:
             raise ThreeMFError(f"two edits of {name} overlap at byte {start}")
     ascii_only = raw.isascii()
@@ -1167,7 +1216,7 @@ def _name_edits(
     raise NotImplementedError
 
 
-def _swap_edits(package: Package, unit: _SwapUnit, new: Mesh, name: str | None) -> tuple[_PackageEdits, SwapReport]:
+def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None) -> tuple[_PackageEdits, SwapReport]:
     """The edits that swap `new` into `unit` — its <mesh> replaced by `new` fitted to its first
     placement (`fit_mesh`), its source_offset_* records set to `new`'s centre, and its name set
     to `name` when given — and the unit's report. ThreeMFError when its copies are placed in ways
@@ -1180,12 +1229,11 @@ def _swap_edits(package: Package, unit: _SwapUnit, new: Mesh, name: str | None) 
             "Re-import the STL in the slicer instead."
         )
     fitted = fit_mesh(unit.mesh, new, first.world)
-    element = package.contents[unit.file][first.mesh_span[0] : first.mesh_span[1]]
+    element = project.package.contents[unit.file][first.mesh_span[0] : first.mesh_span[1]]
     indent = element[: len(element) - len(element.lstrip(b" \t"))].decode("ascii")
     edits: dict[str, list[_XmlEdit]] = {unit.file: [_Replace(first.mesh_span, indent + _mesh_xml(fitted, indent))]}
-    parsed = _settings_spans(package)
-    if parsed is not None:
-        settings, spans = parsed
+    if project.settings is not None:
+        settings, spans = project.settings
         records = _source_offset_edits(settings, spans, unit, new.center())
         if name is not None:
             records += _name_edits(settings, spans, unit, name)
@@ -1197,7 +1245,7 @@ def _swap_edits(package: Package, unit: _SwapUnit, new: Mesh, name: str | None) 
     return _PackageEdits(edits, {}, []), report
 
 
-def _remove_edits(package: Package, unit: _SwapUnit, keep: Sequence[_SwapUnit]) -> _PackageEdits:
+def _remove_edits(project: _Project, unit: _SwapUnit, keep: Sequence[_SwapUnit]) -> _PackageEdits:
     """The edits that remove `unit` with all its copies: the build items and root <object>s that
     place only it, its <component>s in parents that keep other parts, its <object> in its model
     file — the file itself, with its rel, when no unit of `keep` lives there — and its
@@ -1218,13 +1266,13 @@ class _Ids(NamedTuple):
     """The plate <model_instance>'s identify_id: one more than the largest one used."""
 
 
-def _fresh_ids(package: Package, count: int) -> list[_Ids]:
-    """`count` sets of ids for added objects, none used in the package nor by each other."""
+def _fresh_ids(project: _Project, count: int) -> list[_Ids]:
+    """`count` sets of ids for added objects, none used in the project's package nor by each other."""
     raise NotImplementedError
 
 
 def _add_edits(
-    package: Package, template: _SwapUnit, new: Mesh, ids: _Ids, xy: XY, name: str | None
+    project: _Project, template: _SwapUnit, new: Mesh, ids: _Ids, xy: XY, name: str | None
 ) -> tuple[_PackageEdits, SwapReport]:
     """The edits that add `new` as an object cloned from `template` (the project's last unit),
     with `ids`, its centre placed at `xy` on the bed and its lowest point at the template's
@@ -1304,7 +1352,8 @@ def swap_meshes(
         raise ThreeMFError(f"{project}: no meshes to swap in")
     package = read_package(project)
     try:
-        units = _group_units(_find_mesh_objects(package.contents))
+        parsed = _parse_project(package)
+        units = _group_units(parsed.objects)
         if not units:
             raise ThreeMFError("no mesh objects")
         match = _match(units, len(new), names)
@@ -1313,7 +1362,7 @@ def swap_meshes(
         gathered = _PackageEdits({}, {}, [])
         reports: list[SwapReport] = []
         for u, m in match.pairs:
-            edits, report = _swap_edits(package, units[u], new[m], None)
+            edits, report = _swap_edits(parsed, units[u], new[m], None)
             for entry, entry_edits in edits.edits.items():
                 gathered.edits.setdefault(entry, []).extend(entry_edits)
             reports.append(report)
