@@ -7,6 +7,8 @@ from .settings import Change, SettingsReport, SettingValue, Stored, apply_print_
 from .threemf import (
     SEAM_BLOCK,
     SEAM_ENFORCE,
+    XY,
+    Layout,
     Mesh,
     MeshObject,
     MultiSwapReport,
@@ -27,7 +29,9 @@ from .threemf import (
 __all__ = [
     "SEAM_BLOCK",
     "SEAM_ENFORCE",
+    "XY",
     "Change",
+    "Layout",
     "Mesh",
     "MeshObject",
     "MultiSwapReport",

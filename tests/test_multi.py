@@ -10,6 +10,7 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.common import ThreeMFError
+from lib3mf_slicer_settings._zip import Package
 from lib3mf_slicer_settings.testing import (
     MODEL_HEAD,
     PUFF_KIT_PLACEMENT,
@@ -17,19 +18,23 @@ from lib3mf_slicer_settings.testing import (
     box,
     copies_project,
     creality_project,
+    creality_settings,
     mesh_xml,
     multi_item_project,
     named_project,
     plain_3mf,
     plain_3mf_text,
     puff_kit_project,
+    settings_json,
     two_part_project,
     write_zip,
 )
 from lib3mf_slicer_settings.threemf import (
     Mesh,
+    XY,
     Vec,
     _apply_edits,
+    _bed,
     _InsertAfter,
     _parse_spans,
     _Remove,
@@ -697,6 +702,102 @@ def test_swap_meshes_adds_objects_to_a_plain_3mf(tmp: LocalPath) -> None:
     assert [m.size() for m in read_meshes(project)] == [A.size(), B.size(), C.size()]
     boxes = _world_boxes(project)
     assert _in_a_row(boxes) and [lo[2] for lo, _ in boxes] == pytest.approx([-1, -1, -1])
+
+
+# ---------------------------------------------------------------- swap_meshes, placing added objects
+
+
+def _centre(b: tuple[Vec, Vec]) -> tuple[float, float]:
+    return ((b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2)
+
+
+def _apart(a: tuple[Vec, Vec], b: tuple[Vec, Vec], gap: float) -> bool:
+    """Whether the XY footprints of `a` and `b` are at least `gap` apart along some axis."""
+    return (
+        b[0][0] - a[1][0] >= gap - 1e-9 or a[0][0] - b[1][0] >= gap - 1e-9
+        or b[0][1] - a[1][1] >= gap - 1e-9 or a[0][1] - b[1][1] >= gap - 1e-9
+    )
+
+
+def _with_bed(path: LocalPath, area: list[str]) -> None:
+    """Rewrites the project at `path` with `area` as its printable_area setting."""
+    entries = zip_entries(path)
+    entries["Metadata/project_settings.config"] = settings_json({**creality_settings(), "printable_area": area}).encode()
+    write_zip(path, dict(entries))
+
+
+def test_swap_meshes_places_added_objects_at_the_given_spots(tmp: LocalPath) -> None:
+    """`at` has one entry per new mesh: the swapped mesh's is ignored, a None leaves its mesh to
+    the row, which starts right of every object, the ones `at` placed included."""
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+
+    swap_meshes(project, [A, B, C, A], at=[(0, 0), (40, 60), None, (220, 10)])
+
+    boxes = _world_boxes(project)
+    assert _centre(boxes[0]) == pytest.approx((100, 100))  # swapped: kept in place
+    assert _centre(boxes[1]) == pytest.approx((40, 60))
+    assert _centre(boxes[3]) == pytest.approx((220, 10))
+    assert boxes[2][0][0] == pytest.approx(boxes[3][1][0] + 5)  # in the row, right of the rightmost
+    assert [lo[2] for lo, _ in boxes] == pytest.approx([0] * 4)
+
+
+def test_swap_meshes_refuses_at_of_the_wrong_length_or_an_unknown_layout(tmp: LocalPath) -> None:
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+    before = zip_entries(project)
+    with pytest.raises(ThreeMFError, match="1 positions"):
+        swap_meshes(project, [A, B], at=[(1, 2)])
+    with pytest.raises(ThreeMFError, match="unknown layout"):
+        swap_meshes(project, [A, B], layout="grid")  # type: ignore[arg-type]
+    assert zip_entries(project) == before
+
+
+def test_swap_meshes_random_layout_is_seeded_inside_the_bed_and_apart(tmp: LocalPath) -> None:
+    """layout="random": each added object inside the bed (printable_area), at least `gap` from
+    every other object; the same seed gives the same spots, another seed other ones."""
+    meshes = [A, box((0, 0, 0), (30, 20, 10)), C, B, box((0, 0, 0), (15, 40, 5))]
+
+    def spots(name: str, seed: int) -> list[tuple[Vec, Vec]]:
+        project = tmp / name
+        named_project(project, TWO[:1])
+        _with_bed(project, ["20x30", "150x30", "150x170", "20x170"])
+        swap_meshes(project, meshes, layout="random", seed=seed, gap=3)
+        return _world_boxes(project)
+
+    boxes = spots("a.3mf", 7)
+    assert boxes == spots("b.3mf", 7)
+    assert boxes != spots("c.3mf", 8)
+    for lo, hi in boxes[1:]:
+        assert 20 <= lo[0] and hi[0] <= 150 and 30 <= lo[1] and hi[1] <= 170
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1 :]:
+            assert _apart(a, b, 3)
+
+
+def test_swap_meshes_random_layout_falls_back_to_the_row(tmp: LocalPath) -> None:
+    """A bed too small for the added objects: they go in the row."""
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+    _with_bed(project, ["0x0", "10x0", "10x10", "0x10"])
+
+    swap_meshes(project, [A, box((0, 0, 0), (30, 20, 10)), C], layout="random", seed=1)
+
+    assert _in_a_row(_world_boxes(project))
+
+
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        (settings_json({**creality_settings(), "printable_area": ["5x10", "305x10", "305x330", "5x330"]}), ((5, 10), (305, 330))),
+        (settings_json(creality_settings()), ((0, 0), (256, 256))),
+        (settings_json({**creality_settings(), "printable_area": "nonsense"}), ((0, 0), (256, 256))),
+        ("not json", ((0, 0), (256, 256))),
+    ],
+)
+def test_bed_comes_from_printable_area(settings: str, expected: tuple[XY, XY]) -> None:
+    package = Package([], {"Metadata/project_settings.config": settings.encode()}, b"")
+    assert _bed(package) == expected
 
 
 # ---------------------------------------------------------------- spans and edits

@@ -32,6 +32,7 @@ paint (`Mesh.seams`): written as `paint_seam`, it tells the slicer where the sea
 from __future__ import annotations
 
 import json
+import random
 import re
 import struct
 import uuid
@@ -1140,7 +1141,7 @@ nothing, falling back to the row when none fits."""
 XY = tuple[float, float]
 """A point on the bed (x, y), in mm."""
 
-DEFAULT_BED: tuple[XY, XY] = ((0.0, 0.0), (256.0, 256.0))
+_DEFAULT_BED: tuple[XY, XY] = ((0.0, 0.0), (256.0, 256.0))
 """The bed's (min, max) corners when a project's settings don't give `printable_area`."""
 
 
@@ -1707,8 +1708,18 @@ def _world_box(vertices: Iterable[Vec], world: Affine) -> tuple[Vec, Vec]:
 
 def _bed(package: Package) -> tuple[XY, XY]:
     """The bed's (min, max) corners on the plate, from the `printable_area` setting of
-    project_settings.config; DEFAULT_BED when the package has none."""
-    raise NotImplementedError
+    project_settings.config (its corner points, "XxY" strings); _DEFAULT_BED when the package
+    has none or it can't be read: placement only helps see the parts, the slicer re-arranges."""
+    try:
+        area = json.loads(package.contents[PROJECT_SETTINGS])["printable_area"]
+        points = [tuple(float(c) for c in p.split("x")) for p in area]
+        if not points or any(len(p) != 2 for p in points):
+            return _DEFAULT_BED
+        lo = (min(p[0] for p in points), min(p[1] for p in points))
+        hi = (max(p[0] for p in points), max(p[1] for p in points))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return _DEFAULT_BED
+    return (lo, hi) if lo[0] < hi[0] and lo[1] < hi[1] else _DEFAULT_BED
 
 
 def _row_positions(placed: Sequence[tuple[Vec, Vec]], sizes: Sequence[Vec], gap: float) -> list[XY]:
@@ -1731,7 +1742,34 @@ def _random_positions(
     """Centres for new objects of `sizes`, drawn at random (from `seed`) on `bed` so that no
     footprint leaves the bed nor comes within `gap` of another's or of `placed`'s; None when no
     such spots are found in a bounded number of draws."""
-    raise NotImplementedError
+    rng = random.Random(seed)
+    taken = [((lo[0], lo[1]), (hi[0], hi[1])) for lo, hi in placed]
+    (bx0, by0), (bx1, by1) = bed
+    centres: list[XY] = []
+    for size in sizes:
+        w, h = size[0] / 2, size[1] / 2
+        if bx1 - bx0 < 2 * w or by1 - by0 < 2 * h:
+            return None
+        for _ in range(_RANDOM_DRAWS):
+            x, y = rng.uniform(bx0 + w, bx1 - w), rng.uniform(by0 + h, by1 - h)
+            box = ((x - w, y - h), (x + w, y + h))
+            if not any(_near(box, other, gap) for other in taken):
+                break
+        else:
+            return None
+        taken.append(box)
+        centres.append((x, y))
+    return centres
+
+
+_RANDOM_DRAWS = 1000
+"""How many random spots _random_positions tries for one object before giving up."""
+
+
+def _near(a: tuple[XY, XY], b: tuple[XY, XY], gap: float) -> bool:
+    """Whether the rectangles `a` and `b` ((min, max) corners) overlap or are less than `gap`
+    apart along both axes."""
+    return a[0][0] < b[1][0] + gap and b[0][0] < a[1][0] + gap and a[0][1] < b[1][1] + gap and b[0][1] < a[1][1] + gap
 
 
 def _placements_for_added(
@@ -1746,9 +1784,17 @@ def _placements_for_added(
     """The centre on the bed of each added object of `sizes`: `at[i]` when given, else by
     `layout` among the objects already `placed` (world (min, max) corners) and the ones `at`
     places; "random" falls back to the row when it finds no spots."""
-    if at is not None or layout != "row":
-        raise NotImplementedError("placement options for added objects: l3s-1dk.7")
-    return _row_positions(placed, sizes, gap)
+    xys: list[XY | None] = list(at) if at is not None else [None] * len(sizes)
+    boxes = list(placed)
+    for xy, size in zip(xys, sizes):
+        if xy is not None:
+            boxes.append(((xy[0] - size[0] / 2, xy[1] - size[1] / 2, 0.0), (xy[0] + size[0] / 2, xy[1] + size[1] / 2, size[2])))
+    rest = [i for i, xy in enumerate(xys) if xy is None]
+    rest_sizes = [sizes[i] for i in rest]
+    found = _random_positions(boxes, rest_sizes, bed, gap, seed) if layout == "random" else None
+    for i, xy in zip(rest, found if found is not None else _row_positions(boxes, rest_sizes, gap)):
+        xys[i] = xy
+    return [xy for xy in xys if xy is not None]
 
 
 def swap_meshes(
@@ -1774,16 +1820,24 @@ def swap_meshes(
     order.
 
     New meshes beyond the project's objects are added, each cloned from the last object (its
-    settings, rotation and plate), centred at `at[i]` when given, else placed by `layout` with
-    `gap` between objects (`seed` for "random"); the slicer can re-arrange them. Objects beyond
+    settings, rotation and plate), its centre at `at[i]` (x, y on the bed) when given — `at` has
+    one entry per new mesh, like `names`; entries of swapped meshes are ignored, None leaves the
+    mesh to `layout` — else placed by `layout` with `gap` between objects: "row" to the right of
+    the rightmost object, "random" at spots drawn from `seed` inside the bed (printable_area of
+    the project settings, else 256 x 256 mm) clear of every other object, or in the row when no
+    such spots are found. The slicer can re-arrange them. Objects beyond
     the new meshes are removed, with all their copies and records. Thumbnails are left as they
     are. Unless `scrub` is False, absolute paths are cut to bare file names, like `scrub_paths`.
     ThreeMFError, the file left untouched, when `new` is empty, `names` or `at` has the wrong
-    length, the 3MF has no mesh object, or an object's copies differ by more than an XY shift."""
+    length, `layout` is unknown, the 3MF has no mesh object, or an object's copies differ by more than an XY shift."""
     if not new:
         raise ThreeMFError(f"{project}: no meshes to swap in")
     if names is not None and len(names) != len(new):
         raise ThreeMFError(f"{project}: {len(names)} names for {len(new)} meshes")
+    if at is not None and len(at) != len(new):
+        raise ThreeMFError(f"{project}: {len(at)} positions (at) for {len(new)} meshes")
+    if layout not in ("row", "random"):
+        raise ThreeMFError(f"{project}: unknown layout {layout!r} (row or random)")
     package = read_package(project)
     try:
         parsed = _parse_project(package)
@@ -1809,7 +1863,8 @@ def swap_meshes(
             ]
             linear = Affine((*template.placements[-1].world.m[:9], 0.0, 0.0, 0.0))
             sizes = [_sub(*reversed(_world_box(new[m].vertices, linear))) for m in match.added]
-            xys = _placements_for_added(placed, sizes, at, layout, DEFAULT_BED, gap, seed)
+            at_added = [at[m] for m in match.added] if at is not None else None
+            xys = _placements_for_added(placed, sizes, at_added, layout, _bed(package), gap, seed)
             ids = _fresh_ids(parsed, len(match.added), template.placements[-1].parent is not None)
             added = [
                 _Added(new[m], i, xy, names[m] if names is not None else None)
