@@ -15,6 +15,20 @@ Creality/Orca/Bambu store each object's mesh centred on its bounding box, with t
 the plate in separate transforms. The new mesh is centred the same way, and moved so that its
 lowest point stays at the same height (on the bed).
 
+A project can hold several mesh objects (a kit of parts, a part cut in two). `swap_mesh` and
+`read_mesh` handle one mesh object, placed any number of times; `swap_meshes` and `read_meshes`
+handle several, in build order (the order the slicer's object list shows). `swap_meshes` pairs
+each new mesh with an object — by name when the name picks out exactly one object, else by
+position — and fits each to its own placement, with its own `source_offset_*`; its name,
+extruder and per-object settings are kept. New meshes beyond the project's objects are added as
+new objects cloned from the last one (model file, rels, build item, model_settings.config
+records, plate instance), placed where the caller says, in a row, or at random spots on the bed;
+objects beyond the new meshes are removed with their copies and records. The outcome is a
+`MultiSwapReport`: one `SwapReport` per object, and the counts added and removed. Thumbnails and
+the bounding boxes of Metadata/plate_N.json are not redrawn: they stay as they were until the
+slicer saves the project again. `put_3mf` and `put_3mfs` install a generated 3MF at a path, with
+`swap_mesh` and `swap_meshes` when a slicer project is already there.
+
 Slicers also record absolute local paths: `source_file` in Metadata/model_settings.config, and
 more in the package's other text entries (a PrusaSlicer Slic3r_PE.config, a custom note). Those
 paths name local folders and must not be published, so `scrub_paths` (and `swap_mesh`, unless

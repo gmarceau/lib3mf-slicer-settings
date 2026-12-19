@@ -24,8 +24,11 @@ or `str`.
 - **Set print settings** (walls, infill, layer height, speeds, fan, ...) in a project, and read
   them back. Only the changed values change in the file; the slicer shows them as changed from
   the selected presets.
+- **Swap several objects** (`swap_meshes`): a kit of parts, a part cut in two. Each object gets
+  its own new mesh and keeps its own placement and settings; objects are added or removed when
+  the counts differ.
 - **Read meshes** from binary/ASCII STL files and 3MF files — plain ones (e.g. OpenSCAD exports)
-  and slicer projects whose objects all share one mesh.
+  and slicer projects, one mesh per object (`read_meshes`).
 - **Test helpers** (`lib3mf_slicer_settings.testing`): build small fake slicer projects, plain
   3MFs, box meshes and STLs for your own tests.
 
@@ -100,15 +103,8 @@ print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
 `swap_mesh` (and `put_3mf` onto a slicer project) works on a project holding one mesh object,
 placed any number of times: every copy gets the new mesh. A project holding several mesh objects —
 a part cut in two in the slicer, or a part added — is refused, and left untouched; use
-`swap_meshes` for those.
-
-`swap_meshes(project, [mesh, ...])` swaps one new mesh into each mesh object, in build order (the
-order the slicer's object list shows; `read_meshes` reads the meshes in that order). Each object is
-fitted to its own placement and gets its own `source_offset_*`; its name, extruder and other
-per-object settings are kept. It returns a `MultiSwapReport`, one `SwapReport` per object. For now
-the number of new meshes must match the number of objects. Per-triangle
-painting (supports, seams, colours) can't survive a new mesh; `SwapReport.dropped_paint` tells
-you when it was dropped.
+`swap_meshes` for those. Per-triangle painting (supports, seams, colours) can't survive a new
+mesh; `SwapReport.dropped_paint` tells you when it was dropped.
 
 - Per-triangle filament colours: give the new mesh `colors` (`Mesh(vertices, triangles,
   colors=[...])`, one filament number per triangle, 1..32, 0 = unpainted) and `swap_mesh` writes
@@ -118,6 +114,61 @@ you when it was dropped.
 - Per-triangle seam paint: give the new mesh `seams` (one per triangle: `SEAM_ENFORCE`, `SEAM_BLOCK`
   or 0) and `swap_mesh` writes them as `paint_seam`, so the seam lands where the build says, rebuild
   after rebuild. `read_mesh` reads whole-triangle seam paint back the same way.
+
+### Several objects
+
+```python
+from lib3mf_slicer_settings import put_3mfs, read_mesh, read_meshes, swap_meshes
+
+# One new mesh per object; here the kit's base and lid, named as the slicer should show them.
+report = swap_meshes("kit_print.3mf", [read_mesh("base.stl"), read_mesh("lid.stl")],
+                     names=["base", "lid"])
+for o in report.objects:
+    print(o.name, o.added, o.new_size)
+print(report.added, report.removed)
+
+# The same from one multi-object 3MF: its meshes, in build order.
+swap_meshes("kit_print.3mf", read_meshes("build/kit.3mf"))
+
+# Or: install a freshly generated multi-object 3MF at a path, like put_3mf.
+report = put_3mfs("build/kit.3mf", "kit_print.3mf")   # MultiSwapReport, or None for a fresh copy
+```
+
+A *mesh object* is one mesh of the project. Its copies (the same object placed several times)
+are one unit: they all get the same new mesh. The order is build order, the order the slicer's
+object list shows; `read_meshes` reads the meshes of an STL or 3MF in that order, one per mesh
+object.
+
+- **Match.** With `names` (one per new mesh), a new mesh whose name is the name of exactly one
+  object, and of no other new mesh, takes that object. The other new meshes take the remaining
+  objects by position, in build order, so duplicate names (the two halves of a cut part often
+  share one) fall back to position. Without `names`, the match is by position only. Given names
+  are written as the objects' names.
+- **Swapped objects.** Each is fitted to its own placement (centred where the old mesh was,
+  lowest point on the bed) and gets its own `source_offset_*`. Its name (unless `names` sets
+  it), extruder and per-object settings are kept.
+- **More new meshes than objects:** each extra mesh becomes a new object, cloned from the last
+  object of the project: its settings, extruder, rotation and plate. The model file, rels,
+  build item, `model_settings.config` records and plate instance are added, with fresh ids.
+- **Fewer new meshes than objects:** the objects left over are removed, with all their copies,
+  model files, build items and records.
+- **Placement of added objects.** `at` gives the bed position (x, y) of a mesh's centre, one
+  entry per new mesh (a swapped mesh's entry is ignored). A None entry, or no `at`, leaves the
+  mesh to `layout`: `"row"` (default) to the right of the rightmost object, `gap` mm apart; `"random"`
+  at spots drawn from `seed` on the bed (its `printable_area`, else 256 x 256 mm), clear of the
+  other objects, falling back to the row. This only matters on first open: the slicer can
+  re-arrange the plate.
+- **Report.** `MultiSwapReport.objects` holds one `SwapReport` per object of the result, in build
+  order, the added ones last (`added=True`, `old_size=None`); `added` and `removed` count the
+  objects added and removed. `SwapReport.objects` is the number of copies of that object.
+- **Stale until re-saved.** The plate thumbnails (`Metadata/plate_N.png`, ...) and the bounding
+  boxes in `Metadata/plate_N.json` are left as they were; the slicer rewrites them on its next
+  save.
+- `put_3mfs(new_3mf, dst)` reads the meshes of `new_3mf` with their names, and calls
+  `swap_meshes` on `dst` when it is a slicer project; otherwise it writes a fresh copy of
+  `new_3mf` there and returns None. `put_3mf` stays one-object.
+- On error (`ThreeMFError`: no meshes, `names` or `at` of the wrong length, copies of one object
+  that differ by more than an XY shift) the file is left untouched.
 
 ## How slicer projects are laid out
 
