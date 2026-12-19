@@ -5,6 +5,8 @@ from .common import StrPath, ThreeMFError
 from .section import Section
 from .settings import Change, SettingsReport, SettingValue, Stored, apply_print_settings, read_print_settings
 from .threemf import (
+    SEAM_BLOCK,
+    SEAM_ENFORCE,
     Mesh,
     MeshObject,
     SwapReport,
@@ -19,6 +21,8 @@ from .threemf import (
 )
 
 __all__ = [
+    "SEAM_BLOCK",
+    "SEAM_ENFORCE",
     "Change",
     "Mesh",
     "MeshObject",

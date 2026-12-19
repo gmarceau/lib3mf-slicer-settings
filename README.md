@@ -108,6 +108,9 @@ you when it was dropped.
   them as the slicer's `paint_color` attribute (`paint_color_code(4) == "1C"`), so the part prints
   in several colours. `read_mesh` reads whole-triangle paint back into `colors` (None when a
   triangle is painted in parts).
+- Per-triangle seam paint: give the new mesh `seams` (one per triangle: `SEAM_ENFORCE`, `SEAM_BLOCK`
+  or 0) and `swap_mesh` writes them as `paint_seam`, so the seam lands where the build says, rebuild
+  after rebuild. `read_mesh` reads whole-triangle seam paint back the same way.
 
 ## How slicer projects are laid out
 

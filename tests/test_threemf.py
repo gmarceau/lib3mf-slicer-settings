@@ -32,6 +32,8 @@ from lib3mf_slicer_settings.testing import (
 from lib3mf_slicer_settings.threemf import (
     CORE_NS,
     MAX_FILAMENT,
+    SEAM_BLOCK,
+    SEAM_ENFORCE,
     Affine,
     Mesh,
     Vec,
@@ -1176,3 +1178,55 @@ def test_read_mesh_has_no_colors_with_subdivided_paint(tmp: LocalPath) -> None:
     path = tmp / "subdivided.3mf"
     paint_color_3mf(path, box((0, 0, 0), (1, 1, 1)), [WHOLE_FILAMENT_4, SUBDIVIDED, *[None] * 10])
     assert read_mesh(path).colors is None
+
+
+# ---------------------------------------------------------------- per-triangle seam paint
+
+
+def test_mesh_seams_are_validated() -> None:
+    b = box((0, 0, 0), (1, 1, 1))
+    assert Mesh(b.vertices, b.triangles).seams is None
+    with pytest.raises(ThreeMFError, match="12 triangles but 11 seam marks"):
+        Mesh(b.vertices, b.triangles, seams=[0] * 11)
+    with pytest.raises(ThreeMFError, match="seam mark 3 of triangle 2"):
+        Mesh(b.vertices, b.triangles, seams=[0, 0, 3] + [0] * 9)
+    with pytest.raises(ThreeMFError, match="seam mark True of triangle 0"):
+        Mesh(b.vertices, b.triangles, seams=[True] + [0] * 11)
+
+
+def test_swap_writes_seams_as_paint_seam(tmp: LocalPath) -> None:
+    """Seam marks go out as `paint_seam` ("4" enforce, "8" block, as Creality Print 7.3 saves a
+    painted seam), beside the colours, and read back."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    b = box((5, 5, 5), (7, 8, 9))
+    colors = [1, 2] * 6
+    seams = [SEAM_ENFORCE, 0, SEAM_BLOCK] + [0] * 8 + [SEAM_ENFORCE]
+    world = Affine.parse(IDENTITY_AT.format(x=0, y=0, z=1))
+    assert fit_mesh(b, Mesh(b.vertices, b.triangles, colors, seams), world).seams == seams
+    swap_mesh(project, Mesh(b.vertices, b.triangles, colors, seams))
+
+    (name,) = [n for n in zip_entries(project) if n.startswith("3D/Objects/")]
+    tris = list(ET.fromstring(zip_entries(project)[name]).iter(f"{{{CORE_NS}}}triangle"))
+    assert [t.get("paint_seam") for t in tris] == ["4", None, "8"] + [None] * 8 + ["4"]
+    assert [t.get("paint_color") for t in tris] == ["4", "8"] * 6
+    mesh = read_mesh(project)
+    assert mesh.seams == seams and mesh.colors == colors
+
+
+def test_read_mesh_has_no_seams_without_or_with_subdivided_seam_paint(tmp: LocalPath) -> None:
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    assert read_mesh(project).seams is None
+    # A triangle painted in parts, as Creality Print 7.3 saved one: seam marks can't express it.
+    b = box((0, 0, 0), (1, 1, 1))
+    verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in b.vertices)
+    marks = ['"4"', '"44002400A0446300030003"'] + [None] * 10
+    tris = "".join(
+        f'<triangle v1="{a}" v2="{c}" v3="{d}"' + (f" paint_seam={m}" if m else "") + "/>"
+        for (a, c, d), m in zip(b.triangles, marks)
+    )
+    obj = f'  <object id="1" type="model"><mesh><vertices>{verts}</vertices><triangles>{tris}</triangles></mesh></object>\n'
+    path = tmp / "subdivided.3mf"
+    plain_3mf_text(path, MODEL_HEAD + obj + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+    assert read_mesh(path).seams is None

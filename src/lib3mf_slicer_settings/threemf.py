@@ -24,7 +24,9 @@ paths name local folders and must not be published, so `scrub_paths` (and `swap_
 A mesh can carry per-triangle filament colours (`Mesh.colors`): swap_mesh writes each painted
 triangle's filament as the `paint_color` attribute the slicers use for multi-colour paint (their
 TriangleSelector serialisation, `paint_color_code`), so the slicer prints the part in those
-colours. Unpainted triangles print with the object's own filament.
+colours. Unpainted triangles print with the object's own filament. Likewise per-triangle seam
+paint (`Mesh.seams`): written as `paint_seam`, it tells the slicer where the seam must go
+(SEAM_ENFORCE) or must not go (SEAM_BLOCK).
 """
 
 from __future__ import annotations
@@ -67,6 +69,11 @@ PATH_CANDIDATE_RE = re.compile(
 # match is one whole string: outside strings, JSON has no quote character.
 JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 PAINT_COLOR_ATTR = "paint_color"
+PAINT_SEAM_ATTR = "paint_seam"
+SEAM_ENFORCE = 1
+"""A triangle where the seam must go: the slicer's EnforcerBlockerType::ENFORCER, written "4"."""
+SEAM_BLOCK = 2
+"""A triangle where the seam must not go: the slicer's EnforcerBlockerType::BLOCKER, written "8"."""
 MAX_FILAMENT = 32
 """The highest filament a triangle can be painted with: OrcaSlicer's EnforcerBlockerType::ExtruderMax."""
 PLACEMENT_TOLERANCE = 1e-9  # how close two placements of one object must be to count as the same, beyond an XY shift
@@ -109,15 +116,25 @@ class Mesh:
     unpainted (it prints with the object's own filament); None when the mesh has no colours.
     swap_mesh writes them as `paint_color` attributes. ThreeMFError at construction when the list
     is not as long as `triangles`, or holds a value that is not a whole number in 0..MAX_FILAMENT."""
+    seams: list[int] | None = None
+    """One seam mark per triangle: SEAM_ENFORCE (the seam goes there), SEAM_BLOCK (it must not),
+    or 0 (the slicer decides); None when the mesh has no seam paint. swap_mesh writes them as
+    `paint_seam` attributes. ThreeMFError at construction when the list is not as long as
+    `triangles`, or holds another value."""
 
     def __post_init__(self) -> None:
-        if self.colors is None:
-            return
-        if len(self.colors) != len(self.triangles):
-            raise ThreeMFError(f"the mesh has {len(self.triangles)} triangles but {len(self.colors)} colors")
-        for i, c in enumerate(self.colors):
-            if isinstance(c, bool) or not isinstance(c, int) or not 0 <= c <= MAX_FILAMENT:
-                raise ThreeMFError(f"color {c!r} of triangle {i} is not a filament number in 0..{MAX_FILAMENT}")
+        if self.colors is not None:
+            if len(self.colors) != len(self.triangles):
+                raise ThreeMFError(f"the mesh has {len(self.triangles)} triangles but {len(self.colors)} colors")
+            for i, c in enumerate(self.colors):
+                if isinstance(c, bool) or not isinstance(c, int) or not 0 <= c <= MAX_FILAMENT:
+                    raise ThreeMFError(f"color {c!r} of triangle {i} is not a filament number in 0..{MAX_FILAMENT}")
+        if self.seams is not None:
+            if len(self.seams) != len(self.triangles):
+                raise ThreeMFError(f"the mesh has {len(self.triangles)} triangles but {len(self.seams)} seam marks")
+            for i, s in enumerate(self.seams):
+                if isinstance(s, bool) or s not in (0, SEAM_ENFORCE, SEAM_BLOCK):
+                    raise ThreeMFError(f"seam mark {s!r} of triangle {i} is not 0, SEAM_ENFORCE or SEAM_BLOCK")
 
     def bbox(self) -> tuple[Vec, Vec]:
         """The (lowest corner, highest corner) of the axis-aligned bounding box. ThreeMFError when empty."""
@@ -434,6 +451,26 @@ def _colors(tris: list[ET.Element]) -> list[int] | None:
     return colors
 
 
+_SEAM_OF_CODE = {paint_color_code(s): s for s in (SEAM_ENFORCE, SEAM_BLOCK)}
+
+
+def _seams(tris: list[ET.Element]) -> list[int] | None:
+    """The seam mark of each <triangle> in `tris` from its `paint_seam` (0 when it has none), when
+    every painted one is painted whole; None when none is, or when one is subdivided."""
+    codes = [t.get(PAINT_SEAM_ATTR) for t in tris]
+    if all(code is None for code in codes):
+        return None
+    seams: list[int] = []
+    for code in codes:
+        if code is None:
+            seams.append(0)
+        elif (mark := _SEAM_OF_CODE.get(code.upper())) is not None:
+            seams.append(mark)
+        else:
+            return None
+    return seams
+
+
 def _mesh_objects(
     model: ET.Element, name: str, spans: Mapping[ET.Element, tuple[int, int]], wanted: Iterable[str]
 ) -> list[_ParsedObject]:
@@ -466,7 +503,7 @@ def _mesh_objects(
                         f"out of range (the object has {len(vertices)} vertices)"
                     )
         painted = any(set(t.attrib) - {"v1", "v2", "v3"} for t in tris)
-        found.append(_ParsedObject(oid, Mesh(vertices, triangles, _colors(tris)), painted, spans[mesh]))
+        found.append(_ParsedObject(oid, Mesh(vertices, triangles, _colors(tris), _seams(tris)), painted, spans[mesh]))
     for oid in sorted(wanted):
         if oid not in kind:
             raise ThreeMFError(f"object {oid} in {name} is not found")
@@ -636,18 +673,20 @@ class SwapReport:
 def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> Mesh:
     """`new` in the old object's coordinates: centred like the old mesh, and lifted through
     `world` so its lowest point keeps the old lowest world Z (on the bed), with `new`'s
-    triangles and colours."""
+    triangles, colours and seam marks."""
     shift = _sub(old.center(), new.center())
     moved = [_add(v, shift) for v in new.vertices]
     old_min_z = min(world.apply(v)[2] for v in old.vertices)
     new_min_z = min(world.apply(v)[2] for v in moved)
     lift = world.solve_linear((0.0, 0.0, old_min_z - new_min_z))
-    return Mesh([_add(v, lift) for v in moved], new.triangles, new.colors)
+    return Mesh([_add(v, lift) for v in moved], new.triangles, new.colors, new.seams)
 
 
-def _paint_attr(filament: int) -> str:
-    """The paint_color attribute (with its leading space) of a triangle of `filament`; none for 0."""
-    return f' {PAINT_COLOR_ATTR}="{paint_color_code(filament)}"' if filament else ""
+def _paint_attr(filament: int, seam: int) -> str:
+    """The paint_color and paint_seam attributes (each with its leading space) of a triangle of
+    `filament` and seam mark `seam`; none for 0."""
+    color = f' {PAINT_COLOR_ATTR}="{paint_color_code(filament)}"' if filament else ""
+    return color + (f' {PAINT_SEAM_ATTR}="{paint_color_code(seam)}"' if seam else "")
 
 
 def _mesh_xml(mesh: Mesh, indent: str) -> str:
@@ -657,9 +696,10 @@ def _mesh_xml(mesh: Mesh, indent: str) -> str:
     lines += [f'{i2}<vertex x="{f(x)}" y="{f(y)}" z="{f(z)}"/>' for x, y, z in mesh.vertices]
     lines += [f"{i1}</vertices>", f"{i1}<triangles>"]
     colors = mesh.colors or [0] * len(mesh.triangles)
+    seams = mesh.seams or [0] * len(mesh.triangles)
     lines += [
-        f'{i2}<triangle v1="{a}" v2="{b}" v3="{c}"{_paint_attr(color)}/>'
-        for (a, b, c), color in zip(mesh.triangles, colors)
+        f'{i2}<triangle v1="{a}" v2="{b}" v3="{c}"{_paint_attr(color, seam)}/>'
+        for (a, b, c), color, seam in zip(mesh.triangles, colors, seams)
     ]
     lines += [f"{i1}</triangles>", f"{indent}</mesh>"]
     return "\n".join(lines)
@@ -788,8 +828,8 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     fit theirs: centred on the old mesh's bounding-box centre, then lifted so its lowest point
     keeps the old lowest world Z (on the bed). Copies of one object (several build items or
     components for it) share the fitted mesh, and count one each in the report. The old mesh's
-    paint is dropped (SwapReport.dropped_paint); `new.colors`, if any, are written as each
-    triangle's `paint_color`. Raises
+    paint is dropped (SwapReport.dropped_paint); `new.colors` and `new.seams`, if any, are written
+    as each triangle's `paint_color` and `paint_seam`. Raises
     ThreeMFError when the 3MF has no mesh objects, it holds several mesh objects (read_mesh's
     rule: e.g. a part cut in two, or a part added — the file is left untouched), the placements of one object differ by more than an XY
     shift (a copy at another height, or rotated or scaled: one fitted mesh can't serve them —
