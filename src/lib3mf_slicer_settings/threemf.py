@@ -52,6 +52,9 @@ Tri = tuple[int, int, int]
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
+RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+MODEL_RELS = "3D/_rels/3dmodel.model.rels"
+"""The rels of the root model: one Relationship per model file its components reference."""
 # Runs of text that may hold an absolute path. They start where a path can start, never just
 # after a path character ('</tag' is not a path start), and only with a path's shape: a drive
 # letter, its colon and a separator (C:\, E:/), or one or two separators (UNC), a first folder
@@ -844,6 +847,7 @@ def _write_edits(project: StrPath, package: Package, edits: _PackageEdits, *, sc
     if scrub:
         scrubbed, _ = _scrubbed_entries(package, texts)
         texts = {**texts, **scrubbed}
+    texts = {name: text for name, text in texts.items() if name not in edits.remove}  # a removed entry isn't written
     write_package(project, package, texts, add=edits.add, remove=edits.remove)
 
 
@@ -1147,6 +1151,13 @@ class _PackageEdits:
     add: dict[str, str]
     remove: list[str]
 
+    def merge(self, other: _PackageEdits) -> None:
+        """Adds `other`'s edits, entries to add and entries to remove to these."""
+        for entry, entry_edits in other.edits.items():
+            self.edits.setdefault(entry, []).extend(entry_edits)
+        self.add.update(other.add)
+        self.remove.extend(other.remove)
+
 
 def read_meshes(path: StrPath) -> list[Mesh]:
     """The meshes of an STL or a 3MF, one per mesh object, in build order (the order the slicer's
@@ -1184,12 +1195,14 @@ def _match(units: Sequence[_SwapUnit], count: int, names: Sequence[str] | None) 
 
 
 def _settings_spans(package: Package) -> tuple[ET.Element, dict[ET.Element, _Span]] | None:
-    """model_settings.config parsed with the spans of its <object>, <part>, <metadata> and
-    <model_instance> elements (`_parse_spans`); None when the package has none. ThreeMFError
-    when it is not UTF-8 or not XML."""
+    """model_settings.config parsed with the spans of its <object>, <part>, <metadata>,
+    <model_instance> and <assemble_item> elements (`_parse_spans`); None when the package has
+    none. ThreeMFError when it is not UTF-8 or not XML."""
     if package.strict_text(MODEL_SETTINGS) is None:
         return None
-    return _parse_spans(package.contents[MODEL_SETTINGS], MODEL_SETTINGS, ("object", "part", "metadata", "model_instance"))
+    return _parse_spans(
+        package.contents[MODEL_SETTINGS], MODEL_SETTINGS, ("object", "part", "metadata", "model_instance", "assemble_item")
+    )
 
 
 def _part_records(settings: ET.Element, unit: _SwapUnit) -> list[ET.Element]:
@@ -1291,12 +1304,77 @@ def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None)
     return _PackageEdits(edits, {}, []), report
 
 
-def _remove_edits(project: _Project, unit: _SwapUnit, keep: Sequence[_SwapUnit]) -> _PackageEdits:
-    """The edits that remove `unit` with all its copies: the build items and root <object>s that
-    place only it, its <component>s in parents that keep other parts, its <object> in its model
-    file — the file itself, with its rel, when no unit of `keep` lives there — and its
-    model_settings.config <object> or <part> blocks, plate <model_instance>s and <assemble_item>s."""
-    raise NotImplementedError
+def _remove_edits(project: _Project, removed: Sequence[_SwapUnit], keep: Sequence[_SwapUnit]) -> _PackageEdits:
+    """The edits that remove the units `removed`, each with all its copies, while the units
+    `keep` stay. In the root model: the <component>s that place them, and every root <object>
+    left with nothing to place — a parent all of whose components go, a mesh object of the root
+    model — with its build <item>s. Their mesh <object>s in their model files, a whole file (and
+    its rel in 3D/_rels/3dmodel.model.rels) when no unit of `keep` lives there. In
+    model_settings.config: the <object> block, plate <model_instance>s and <assemble_item>s of
+    each root <object> that goes, and the <part> record of a removed unit whose parent stays."""
+    root, root_spans = project.root
+    gone = {(u.file, u.id) for u in removed}
+    kept_files = {u.file for u in keep}
+    edits: dict[str, list[_XmlEdit]] = {}
+
+    def drop(entry: str, span: _Span) -> None:
+        edits.setdefault(entry, []).append(_Remove(span))
+
+    objects = {o.get("id", ""): o for o in root.iter(_q("object"))}
+    whole: dict[str, None] = {}  # the root <object>s that go whole, in order
+    parts: set[tuple[str, str]] = set()  # (parent, part id): the part records of kept parents to remove
+    for unit in removed:
+        if unit.file == DEFAULT_ROOT_MODEL:
+            whole[unit.id] = None
+        for parent in unit.parents:
+            components = list(objects[parent].iter(_q("component")))
+            keys = [(c.get(_q("path", PROD_NS), "/" + DEFAULT_ROOT_MODEL).lstrip("/"), c.get("objectid", "")) for c in components]
+            if all(key in gone for key in keys):
+                whole[parent] = None
+                continue
+            for component, key in zip(components, keys):
+                if key == (unit.file, unit.id):
+                    drop(DEFAULT_ROOT_MODEL, root_spans[component])
+            parts.add((parent, unit.id))
+    for oid in whole:
+        drop(DEFAULT_ROOT_MODEL, root_spans[objects[oid]])
+    for item in root.iter(_q("item")):
+        if item.get("objectid", "") in whole:
+            drop(DEFAULT_ROOT_MODEL, root_spans[item])
+
+    files: dict[str, None] = {}  # the model files that go whole, in order
+    for file in dict.fromkeys(u.file for u in removed if u.file != DEFAULT_ROOT_MODEL):
+        if file not in kept_files:
+            files[file] = None
+            continue
+        model, spans = _parse_spans(project.package.contents[file], file, (_q("object"),))
+        for obj in model.iter(_q("object")):
+            if (file, obj.get("id", "")) in gone:
+                drop(file, spans[obj])
+    rels = project.package.contents.get(MODEL_RELS)
+    if files and rels is not None:
+        rel_root, rel_spans = _parse_spans(rels, MODEL_RELS, (_q("Relationship", RELS_NS),))
+        for rel in rel_root.iter(_q("Relationship", RELS_NS)):
+            if rel.get("Target", "").lstrip("/") in files:
+                drop(MODEL_RELS, rel_spans[rel])
+
+    if project.settings is not None:
+        settings, spans = project.settings
+        for obj in settings.findall("object"):
+            oid = obj.get("id", "")
+            if oid in whole:
+                drop(MODEL_SETTINGS, spans[obj])
+                continue
+            for part in obj.findall("part"):
+                if (oid, part.get("id", "")) in parts:
+                    drop(MODEL_SETTINGS, spans[part])
+        for instance in settings.iter("model_instance"):
+            if _metadata(instance, "object_id") in whole:
+                drop(MODEL_SETTINGS, spans[instance])
+        for assembled in settings.iter("assemble_item"):
+            if assembled.get("object_id", "") in whole:
+                drop(MODEL_SETTINGS, spans[assembled])
+    return _PackageEdits(edits, {}, list(files))
 
 
 class _Ids(NamedTuple):
@@ -1409,15 +1487,17 @@ def swap_meshes(
         if not units:
             raise ThreeMFError("no mesh objects")
         match = _match(units, len(new), names)
-        if match.added or match.removed:
-            raise NotImplementedError("adding and removing objects: l3s-1dk.5, l3s-1dk.6")
+        if match.added:
+            raise NotImplementedError("adding objects: l3s-1dk.6")
         gathered = _PackageEdits({}, {}, [])
         reports: list[SwapReport] = []
         for u, m in match.pairs:
             edits, report = _swap_edits(parsed, units[u], new[m], names[m] if names is not None else None)
-            for entry, entry_edits in edits.edits.items():
-                gathered.edits.setdefault(entry, []).extend(entry_edits)
+            gathered.merge(edits)
             reports.append(report)
+        if match.removed:
+            kept = [units[u] for u, _ in match.pairs]
+            gathered.merge(_remove_edits(parsed, [units[u] for u in match.removed], kept))
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
     _write_edits(project, package, gathered, scrub=scrub)

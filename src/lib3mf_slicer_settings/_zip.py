@@ -68,18 +68,25 @@ def write_package(
     """Writes `package` to `path` (which must exist), with the same entries in the same order,
     the text of those in `replace` swapped in, those in `remove` left out, and those in `add`
     appended after the rest, in `add`'s order (an added entry is stored deflated). An `add` key
-    naming an entry the package keeps, or a `remove` key matching no entry, is a ThreeMFError
-    raised before anything is written, like a bad `replace` key. Keeps the zip comment and the file mode of `path`;
-    goes through a unique temp file next to it, removed on error. A replace key matching no entry,
+    naming an entry the package keeps, a `remove` key matching no entry, or one also in `replace`,
+    is a ThreeMFError raised before anything is written, like a bad `replace` key. Keeps the zip
+    comment and the file mode of `path`; goes through a unique temp file next to it, removed on error. A replace key matching no entry,
     or an entry of `package` with no content, is a ThreeMFError naming the bad keys, raised before
     anything is written — a mismatched name can't silently drop a requested change."""
-    if add or remove:
-        raise NotImplementedError("write_package: add and remove")
+    if add:
+        raise NotImplementedError("write_package: add (l3s-1dk.6)")
     dest = as_path(path)
     entry_names = {info.filename for info in package.infos}
     unmatched = sorted(set(replace) - entry_names)
     if unmatched:
         raise ThreeMFError(f"no zip entry to replace: {', '.join(unmatched)}")
+    removed = set(remove)
+    unmatched = sorted(removed - entry_names)
+    if unmatched:
+        raise ThreeMFError(f"no zip entry to remove: {', '.join(unmatched)}")
+    both = sorted(removed & set(replace))
+    if both:
+        raise ThreeMFError(f"zip entries both replaced and removed: {', '.join(both)}")
     missing = sorted(entry_names - set(package.contents))
     if missing:
         raise ThreeMFError(f"the package has no content for: {', '.join(missing)}")
@@ -90,6 +97,8 @@ def write_package(
         with zipfile.ZipFile(tmp, "w") as out:
             out.comment = package.comment
             for info in package.infos:
+                if info.filename in removed:
+                    continue
                 data = replace[info.filename].encode("utf-8") if info.filename in replace else package.contents[info.filename]
                 out.writestr(info, data)
         tmp.chmod(stat.S_IMODE(dest.stat().st_mode))

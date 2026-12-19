@@ -425,6 +425,134 @@ def test_swap_meshes_refuses_names_of_the_wrong_length(tmp: LocalPath) -> None:
     assert zip_entries(project) == before
 
 
+# ---------------------------------------------------------------- swap_meshes, fewer meshes than objects
+
+
+C = box((-3, -3, -3), (3, 3, 3))
+THREE = [*TWO, (C, IDENTITY_AT.format(x=200, y=100, z=3), "gamma")]
+
+
+def test_swap_meshes_three_to_one_removes_the_extra_objects(tmp: LocalPath) -> None:
+    """What is left is the project of the first object alone, swapped: the other objects' model
+    files, root objects, build items, model_settings blocks, plate instances and assemble items
+    are gone, and nothing else changed."""
+    project, alone = tmp / "three.3mf", tmp / "alone.3mf"
+    named_project(project, THREE)
+    named_project(alone, THREE[:1])
+    new = box((0, 0, 0), (10, 20, 30))
+
+    report = swap_meshes(project, [new])
+    swap_meshes(alone, [new])
+
+    assert zip_entries(project) == zip_entries(alone)
+    assert [(r.objects, r.name, r.added) for r in report.objects] == [(1, "alpha", False)]
+    assert (report.added, report.removed) == (0, 2)
+    assert read_meshes(project) == read_meshes(alone)
+
+    again = swap_meshes(project, [box((0, 0, 0), (1, 2, 3))])  # the result swaps like any project
+    assert (again.removed, [m.size() for m in read_meshes(project)]) == (0, [(1, 2, 3)])
+
+
+def test_swap_meshes_two_to_one_of_a_puff_kit_drops_the_file_and_its_rel(tmp: LocalPath) -> None:
+    project = tmp / "kit.3mf"
+    puff_kit_project(project, box((-8, -9, -1), (8, 9, 6)), box((-35, -4, -11), (10, 4, 9)))
+    before = zip_entries(project)
+
+    report = swap_meshes(project, [box((0, 0, 0), (12, 12, 4))])
+
+    after = zip_entries(project)
+    assert report.removed == 1
+    assert list(after) == [name for name in before if name != "3D/Objects/object_3.model"]
+    rels = after["3D/_rels/3dmodel.model.rels"].decode()
+    assert "object_2.model" in rels and "object_3.model" not in rels and "rel-2" not in rels
+    root = after["3D/3dmodel.model"].decode()
+    assert '<object id="4"' not in root and 'objectid="4"' not in root and "object_3.model" not in root
+    assert '<object id="2"' in root and '<item objectid="2"' in root
+    settings = after["Metadata/model_settings.config"].decode()
+    assert '<object id="4">' not in settings and '<object id="2">' in settings
+    assert re.findall(r'key="object_id" value="(\d+)"', settings) == ["2"]
+    assert re.findall(r'<assemble_item object_id="(\d+)"', settings) == ["2"]
+    assert [(o.parent, o.id) for o in read_project_objects(project)] == [("2", "1")]
+    assert [m.size() for m in read_meshes(project)] == [(12, 12, 4)]
+    assert after["Metadata/plate_1.png"] == before["Metadata/plate_1.png"]
+
+
+def test_swap_meshes_removes_one_part_of_a_parent_that_keeps_another(tmp: LocalPath) -> None:
+    """The parent stays: only the removed part's component, mesh object and part record go; the
+    model file holding both parts stays."""
+    project = tmp / "pair.3mf"
+    two_part_project(project, A, B)
+    before = zip_entries(project)
+
+    report = swap_meshes(project, [box((0, 0, 0), (10, 20, 30))])
+
+    after = zip_entries(project)
+    assert report.removed == 1 and [r.name for r in report.objects] == ["left"]
+    assert list(after) == list(before)
+    root = after["3D/3dmodel.model"].decode()
+    assert root.count("<component ") == 1 and 'objectid="2"' not in root and '<item objectid="3"' in root
+    child = after["3D/Objects/object_3.model"].decode()
+    assert '<object id="1"' in child and '<object id="2"' not in child
+    settings = after["Metadata/model_settings.config"].decode()
+    assert '<part id="1"' in settings and '<part id="2"' not in settings and '<object id="3">' in settings
+    assert settings.count("<model_instance>") == 1 and settings.count("<assemble_item ") == 1
+    assert _offsets(settings) == [("x", "5"), ("y", "10"), ("z", "15")]
+    assert [(o.parent, o.id, o.name) for o in read_project_objects(project)] == [("3", "1", "left")]
+
+
+def test_swap_meshes_removes_a_parent_with_all_its_parts_and_copies(tmp: LocalPath) -> None:
+    """Parent 9 places objects 2 and 3, and two build items copy it: both units go, so the parent
+    goes whole with both its items; what is left is the project of object 1 alone, swapped."""
+    project, alone = tmp / "plain.3mf", tmp / "alone.3mf"
+    parent = (
+        '  <object id="9" type="model"><components><component objectid="2"/>'
+        '<component objectid="3" transform="1 0 0 0 1 0 0 0 1 10 0 0"/></components></object>\n'
+    )
+    plain_3mf_text(
+        project,
+        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2") + mesh_xml(C, "3") + parent
+        + ' </resources>\n <build><item objectid="1"/><item objectid="9"/>'
+        '<item objectid="9" transform="1 0 0 0 1 0 0 0 1 50 0 0"/></build>\n</model>\n',
+    )
+    plain_3mf_text(
+        alone, MODEL_HEAD + mesh_xml(A, "1") + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n'
+    )
+    assert [o.id for o in read_project_objects(project)] == ["1", "2", "3", "2", "3"]
+    new = box((0, 0, 0), (4, 4, 4))
+
+    report = swap_meshes(project, [new])
+    swap_meshes(alone, [new])
+
+    assert report.removed == 2 and [r.objects for r in report.objects] == [1]
+    assert zip_entries(project) == zip_entries(alone)
+
+
+def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> None:
+    """Copies Creality-style (two parents, each with a build item, sharing one model file) go
+    with their mesh: both parents, items, settings blocks and plate instances, and the file."""
+    project = tmp / "copies.3mf"
+    named_project(project, THREE)
+    entries: dict[str, str | bytes] = {**zip_entries(project)}
+    root = zip_entries(project)["3D/3dmodel.model"].decode()
+    root = root.replace("object_3.model", "object_2.model").replace('objectid="3"', 'objectid="2"')
+    entries["3D/3dmodel.model"] = root
+    del entries["3D/Objects/object_3.model"]
+    write_zip(project, entries)
+    assert [(o.file, o.parent) for o in read_project_objects(project)] == [
+        ("3D/Objects/object_1.model", "101"), ("3D/Objects/object_2.model", "102"), ("3D/Objects/object_2.model", "103")
+    ]
+
+    report = swap_meshes(project, [box((0, 0, 0), (1, 1, 1))])
+
+    after = zip_entries(project)
+    assert report.removed == 1
+    assert [n for n in after if n.startswith("3D/")] == ["3D/3dmodel.model", "3D/Objects/object_1.model"]
+    settings = after["Metadata/model_settings.config"].decode()
+    assert re.findall(r'<object id="(\d+)">', settings) == ["101"]
+    assert re.findall(r'key="object_id" value="(\d+)"', settings) == ["101"]
+    assert [o.parent for o in read_project_objects(project)] == ["101"]
+
+
 # ---------------------------------------------------------------- spans and edits
 
 

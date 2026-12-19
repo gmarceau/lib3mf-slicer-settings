@@ -101,3 +101,37 @@ def test_write_package_round_trips_a_successful_replace(tmp: LocalPath) -> None:
     reread = read_package(path)
     assert [i.filename for i in reread.infos] == ["a.txt", "b.txt"]
     assert reread.contents == {"a.txt": b"new", "b.txt": b"newer"} and reread.comment == b"made by hand"
+
+
+def test_write_package_removes_entries_and_keeps_the_order_of_the_rest(tmp: LocalPath) -> None:
+    path = tmp / "p.3mf"
+    with zipfile.ZipFile(str(path), "w") as z:
+        for name in ("a.txt", "b.txt", "c.txt"):
+            z.writestr(name, name.encode())
+    package = read_package(path)
+
+    write_package(path, package, {"c.txt": "new"}, remove=["b.txt"])
+
+    reread = read_package(path)
+    assert [i.filename for i in reread.infos] == ["a.txt", "c.txt"]
+    assert reread.contents == {"a.txt": b"a.txt", "c.txt": b"new"}
+
+
+@pytest.mark.parametrize(
+    ("replace", "remove", "message"),
+    [
+        ({}, ["c.txt"], "no zip entry to remove: c.txt"),
+        ({"a.txt": "new"}, ["a.txt"], "zip entries both replaced and removed: a.txt"),
+    ],
+    ids=["missing", "also replaced"],
+)
+def test_write_package_with_a_bad_remove_key_is_a_threemf_error(
+    tmp: LocalPath, replace: dict[str, str], remove: list[str], message: str
+) -> None:
+    path = tmp / "p.3mf"
+    package = _plain_zip(path)
+    before = path.read(mode="rb")
+    with pytest.raises(ThreeMFError, match=message):
+        write_package(path, package, replace, remove=remove)
+    assert path.read(mode="rb") == before
+    assert [p.name for p in tmp.list()] == ["p.3mf"]
