@@ -7,7 +7,7 @@ import stat
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from plumbum import local
@@ -57,12 +57,24 @@ def read_package(path: StrPath) -> Package:
         raise ThreeMFError(f"{path}: can't read it ({e})") from e
 
 
-def write_package(path: StrPath, package: Package, replace: Mapping[str, str]) -> None:
+def write_package(
+    path: StrPath,
+    package: Package,
+    replace: Mapping[str, str],
+    *,
+    add: Mapping[str, str] = {},
+    remove: Iterable[str] = (),
+) -> None:
     """Writes `package` to `path` (which must exist), with the same entries in the same order,
-    the text of those in `replace` swapped in. Keeps the zip comment and the file mode of `path`;
+    the text of those in `replace` swapped in, those in `remove` left out, and those in `add`
+    appended after the rest, in `add`'s order (an added entry is stored deflated). An `add` key
+    naming an entry the package keeps, or a `remove` key matching no entry, is a ThreeMFError
+    raised before anything is written, like a bad `replace` key. Keeps the zip comment and the file mode of `path`;
     goes through a unique temp file next to it, removed on error. A replace key matching no entry,
     or an entry of `package` with no content, is a ThreeMFError naming the bad keys, raised before
     anything is written — a mismatched name can't silently drop a requested change."""
+    if add or remove:
+        raise NotImplementedError("write_package: add and remove")
     dest = as_path(path)
     entry_names = {info.filename for info in package.infos}
     unmatched = sorted(set(replace) - entry_names)

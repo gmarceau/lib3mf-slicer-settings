@@ -36,7 +36,7 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -668,6 +668,12 @@ class SwapReport:
     dropped_paint: bool
     """Whether a replaced mesh carried per-triangle paint data (supports, seams, colours), which
     the new mesh does not keep. The new mesh's own `colors`, if any, are written regardless."""
+    name: str | None = None
+    """The object's name, as the slicer shows it (see `_SwapUnit.name`), after the swap: the name
+    given to swap_meshes, else the one the project had; None when it has none."""
+    added: bool = False
+    """Whether swap_meshes added this object (a new mesh with no old object to replace): then
+    there was no old mesh, and `old_size` is the size of the object it was cloned from."""
 
 
 def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> Mesh:
@@ -836,6 +842,145 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     re-import the STL in the slicer instead), or a model file to change is not UTF-8 text.
     Unless `scrub` is False, its absolute paths are cut to bare file names, like `scrub_paths`."""
     return _swap_package(project, read_package(project), new, scrub=scrub)
+
+
+# ---------------------------------------------------------------- several objects: shared parts
+#
+# swap_meshes swaps one new mesh into each mesh object of a project, adding or removing objects
+# when the counts differ. Its unit is one mesh object — one <mesh> of one model file — with all
+# its copies: they share one new mesh. The units are taken in build order: the order of the root
+# model's <item>s, then of the <component>s inside each parent, as the slicer's object list shows
+# them. Every change is an in-place edit of the bytes the parse found (`_XmlEdit`), so the rest of
+# each file stays byte for byte.
+
+
+@dataclass(frozen=True)
+class MultiSwapReport:
+    """What swap_meshes changed, as data to word the outcome with."""
+
+    objects: tuple[SwapReport, ...]
+    """One report per object of the result, in build order: the swapped ones, then the added
+    ones (SwapReport.added). `objects` of each is the number of copies of that object."""
+    added: int
+    """How many objects were added: new meshes beyond the project's objects."""
+    removed: int
+    """How many objects were removed: the project's objects beyond the new meshes, with all
+    their copies."""
+
+
+@dataclass(frozen=True)
+class _SwapUnit:
+    """One mesh object of a project with all its copies: what one new mesh replaces."""
+
+    file: str
+    """The zip entry name of the model file the mesh lives in."""
+    id: str
+    """The object's id in that model file."""
+    name: str | None
+    """The object's name as the slicer shows it: from model_settings.config (the part's name,
+    else its object's), else the `name` attribute of its <object>; None when it has none."""
+    parents: tuple[str, ...]
+    """The ids of the root-model objects that place it with a <component>, in build order;
+    empty when build items place it directly."""
+    placements: tuple[MeshObject, ...]
+    """Its copies, in build order: one per build item or component that places it."""
+
+    @property
+    def mesh(self) -> Mesh:
+        """The mesh its copies share, in its model file's coordinates."""
+        return self.placements[0].mesh
+
+
+@dataclass(frozen=True)
+class _Match:
+    """How swap_meshes pairs the project's units with the new meshes, by index into each."""
+
+    pairs: tuple[tuple[int, int], ...]
+    """(unit, new mesh) pairs: that unit's mesh is replaced by that new mesh."""
+    added: tuple[int, ...]
+    """The new meshes no unit takes: each becomes an added object."""
+    removed: tuple[int, ...]
+    """The units no new mesh takes: each is removed with its copies."""
+
+
+_Span = tuple[int, int]
+"""A (start, end) byte range of a file, as the parse found it."""
+
+
+@dataclass(frozen=True)
+class _Replace:
+    """Replace the bytes `span` with `text`."""
+
+    span: _Span
+    text: str
+
+
+@dataclass(frozen=True)
+class _Remove:
+    """Remove the bytes `span`, with the indentation before it and the line break after it."""
+
+    span: _Span
+
+
+@dataclass(frozen=True)
+class _InsertAfter:
+    """Insert `text` as a line of its own after the element at `span`, at its indentation."""
+
+    span: _Span
+    text: str
+
+
+@dataclass(frozen=True)
+class _SetAttribute:
+    """Set the attribute `name` of the element whose start tag begins at `tag_start` to `value`:
+    the existing value replaced, or the attribute added at the end of the start tag."""
+
+    tag_start: int
+    name: str
+    value: str
+
+
+_XmlEdit = _Replace | _Remove | _InsertAfter | _SetAttribute
+"""One in-place change to an XML file, at byte positions its parse (`_parse_spans`) found."""
+
+
+def _apply_edits(raw: bytes, edits: Sequence[_XmlEdit], name: str) -> str:
+    """`raw` (the bytes of entry `name`) decoded as UTF-8, with `edits` applied, each at the
+    position the parse found, as if all at once: they may come in any order, but must not
+    overlap (a ThreeMFError naming `name` when they do)."""
+    raise NotImplementedError
+
+
+def _parse_spans(
+    data: bytes, name: str, tags: Iterable[str]
+) -> tuple[ET.Element, dict[ET.Element, _Span]]:
+    """`data` (entry `name`) as an element tree, plus the span of every element whose tag (in ET
+    spelling, '{ns}tag') is one of `tags` — from the start of its indentation to just past its
+    end tag, or past the '/>' of a self-closing one. `_parse_model` is this for <mesh>; the
+    multi-object swap also needs the spans of <object>, <item> and <component> in the model files
+    and of <object>, <part>, <metadata> and <model_instance> in model_settings.config.
+    ThreeMFError when `data` is not valid XML."""
+    raise NotImplementedError
+
+
+def _group_units(objects: Sequence[MeshObject], names: Mapping[tuple[str, str], str]) -> list[_SwapUnit]:
+    """`objects` (one per placement, in build order) grouped into units: one per mesh object
+    (file, id), in the order of its first placement, its copies in theirs. `names` gives the
+    name of a unit by (file, id), as `_read_names` reads them."""
+    raise NotImplementedError
+
+
+def _read_names(package: Package, objects: Sequence[MeshObject]) -> dict[tuple[str, str], str]:
+    """The name of each mesh object of `objects`, by (file, id): from model_settings.config —
+    the `name` of its <part>, else of the <object> that holds the part — else the `name`
+    attribute of its <object> in its model file. A mesh object with no name is left out."""
+    raise NotImplementedError
+
+
+def _render_edits(package: Package, edits: Mapping[str, Sequence[_XmlEdit]]) -> dict[str, str]:
+    """The new text of each entry `edits` changes, its edits applied (`_apply_edits`).
+    ThreeMFError when an entry is missing or is not UTF-8 text."""
+    raise NotImplementedError
 
 
 # ---------------------------------------------------------------- private paths

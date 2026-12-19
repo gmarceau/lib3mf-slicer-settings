@@ -9,7 +9,7 @@ import zipfile
 
 from plumbum.path.local import LocalPath
 
-from lib3mf_slicer_settings import MeshObject, Section, read_project_objects
+from lib3mf_slicer_settings import MeshObject, MultiSwapReport, Section, SwapReport, read_project_objects
 from lib3mf_slicer_settings.testing import box, creality_project
 from lib3mf_slicer_settings.threemf import Affine
 
@@ -35,6 +35,15 @@ def test_mesh_object_is_constructible_and_annotatable_from_the_root() -> None:
     )
     assert obj.file == "3D/Objects/object_1.model" and obj.id == "1"
     assert obj.painted is False and obj.mesh_span == (5, 9)
+
+
+def test_multi_swap_report_is_constructible_from_the_root() -> None:
+    """swap_meshes returns a MultiSwapReport: a caller names it from the root, and each of its
+    objects is a SwapReport with the object's name and whether it was added."""
+    one = SwapReport(1, (1, 1, 1), (2, 2, 2), False, name="puff", added=True)
+    report: MultiSwapReport = MultiSwapReport(objects=(one,), added=1, removed=0)
+    assert report.objects[0].name == "puff" and report.objects[0].added
+    assert SwapReport(1, (1, 1, 1), (2, 2, 2), False).name is None
 
 
 def test_read_project_objects_types_as_list_of_mesh_object(tmp: LocalPath) -> None:
