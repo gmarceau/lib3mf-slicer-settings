@@ -41,6 +41,7 @@ from lib3mf_slicer_settings.threemf import (
     _Replace,
     _SetAttribute,
     _XmlEdit,
+    put_3mfs,
     read_mesh,
     read_meshes,
     read_project_objects,
@@ -798,6 +799,84 @@ def test_swap_meshes_random_layout_falls_back_to_the_row(tmp: LocalPath) -> None
 def test_bed_comes_from_printable_area(settings: str, expected: tuple[XY, XY]) -> None:
     package = Package([], {"Metadata/project_settings.config": settings.encode()}, b"")
     assert _bed(package) == expected
+
+
+# ---------------------------------------------------------------- put_3mfs
+
+
+def test_put_3mfs_adds_the_sources_extra_objects(tmp: LocalPath) -> None:
+    source, project = tmp / "source.3mf", tmp / "one.3mf"
+    wide = box((0, 0, 0), (10, 20, 30))
+    named_project(source, [*TWO, (wide, IDENTITY_AT.format(x=200, y=100, z=15), "wide")])
+    named_project(project, TWO[:1])
+    before = zip_entries(project)
+
+    report = put_3mfs(source, project)
+
+    assert report is not None and (report.added, report.removed) == (2, 0)
+    assert [(r.name, r.added) for r in report.objects] == [("alpha", False), ("beta", True), ("wide", True)]
+    assert [m.size() for m in read_meshes(project)] == [(2, 2, 2), (4, 6, 8), (10, 20, 30)]
+    assert [o.name for o in read_project_objects(project)] == ["alpha", "beta", "wide"]
+    after = zip_entries(project)
+    for name in ("Metadata/project_settings.config", "Metadata/plate_1.png"):
+        assert after[name] == before[name], name
+
+
+def test_put_3mfs_removes_the_projects_extra_objects(tmp: LocalPath) -> None:
+    source, project = tmp / "source.3mf", tmp / "two.3mf"
+    named_project(source, [(B, IDENTITY_AT.format(x=0, y=0, z=4), "beta")])
+    named_project(project, TWO)
+
+    report = put_3mfs(source, project)
+
+    assert report is not None and (report.added, report.removed) == (0, 1)
+    assert [r.name for r in report.objects] == ["beta"]  # matched by name, not position: alpha goes
+    assert read_meshes(project) == [B]
+    assert [o.name for o in read_project_objects(project)] == ["beta"]
+    assert "alpha" not in zip_entries(project)["Metadata/model_settings.config"].decode()
+
+
+def test_put_3mfs_copies_a_plain_or_missing_dst_fresh(tmp: LocalPath) -> None:
+    source = tmp / "source.3mf"
+    named_project(source, TWO)
+    plain = tmp / "plain.3mf"
+    plain_3mf(plain, A)
+    assert put_3mfs(source, plain) is None
+    assert put_3mfs(source, tmp / "fresh.3mf") is None
+    assert plain.read(mode="rb") == source.read(mode="rb") == (tmp / "fresh.3mf").read(mode="rb")
+
+    not_zip = tmp / "not_zip.3mf"
+    not_zip.write(b"not a zip", mode="wb")
+    with pytest.raises(ThreeMFError):
+        put_3mfs(source, not_zip)
+    assert not_zip.read(mode="rb") == b"not a zip"
+
+
+def test_put_3mfs_takes_names_from_a_plain_source(tmp: LocalPath) -> None:
+    """A plain 3MF names its objects with the `name` attribute: 'beta' takes its object by name,
+    the unnamed mesh the one left, whose name it keeps."""
+    source, project = tmp / "source.3mf", tmp / "named.3mf"
+    big, small = box((0, 0, 0), (10, 10, 10)), box((0, 0, 0), (1, 2, 3))
+    plain_3mf_text(
+        source,
+        MODEL_HEAD + mesh_xml(big, "1").replace('id="1"', 'id="1" name="beta"') + mesh_xml(small, "2")
+        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
+    )
+    named_project(project, TWO)
+
+    report = put_3mfs(source, project)
+
+    assert report is not None
+    assert [(r.name, r.new_size) for r in report.objects] == [("alpha", (1, 2, 3)), ("beta", (10, 10, 10))]
+    assert [m.size() for m in read_meshes(project)] == [(1, 2, 3), (10, 10, 10)]
+    assert [o.name for o in read_project_objects(project)] == ["alpha", "beta"]
+
+    stl = tmp / "part.stl"  # an STL has no names: matched by position
+    binary_stl(stl, big)
+    stl_report = put_3mfs(stl, project)
+    assert stl_report is not None and stl_report.removed == 1
+    assert [m.size() for m in read_meshes(project)] == [(10, 10, 10)]
+    assert [o.name for o in read_project_objects(project)] == ["alpha"]
 
 
 # ---------------------------------------------------------------- spans and edits

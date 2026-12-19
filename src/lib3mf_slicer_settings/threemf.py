@@ -1180,17 +1180,18 @@ def read_meshes(path: StrPath) -> list[Mesh]:
     return [unit.mesh for unit in units]
 
 
-def _match(units: Sequence[_SwapUnit], count: int, names: Sequence[str] | None) -> _Match:
+def _match(units: Sequence[_SwapUnit], count: int, names: Sequence[str | None] | None) -> _Match:
     """How `count` new meshes pair with `units`. A new mesh whose name (`names[i]`) is the name
     of exactly one unit, and of no other new mesh, takes that unit; the other new meshes take
     the other units by position, in order. New meshes beyond the units are added; units beyond
-    the new meshes are removed. `names`, when given, has one name per new mesh. The pairs come
-    in the units' order (build order), whatever the order of the new meshes."""
+    the new meshes are removed. `names`, when given, has one name per new mesh; a None name
+    matches nothing. The pairs come in the units' order (build order), whatever the order of the
+    new meshes."""
     by_name: dict[int, int] = {}  # new mesh -> the unit its name takes
     if names is not None:
         unit_names = [u.name for u in units]
         for m, name in enumerate(names):
-            if unit_names.count(name) == 1 and names.count(name) == 1:
+            if name is not None and unit_names.count(name) == 1 and names.count(name) == 1:
                 by_name[m] = unit_names.index(name)
     free_units = [u for u in range(len(units)) if u not in by_name.values()]
     free_new = [m for m in range(count) if m not in by_name]
@@ -1838,7 +1839,27 @@ def swap_meshes(
         raise ThreeMFError(f"{project}: {len(at)} positions (at) for {len(new)} meshes")
     if layout not in ("row", "random"):
         raise ThreeMFError(f"{project}: unknown layout {layout!r} (row or random)")
-    package = read_package(project)
+    return _swap_meshes_package(
+        project, read_package(project), new, names=names, at=at, layout=layout, seed=seed, gap=gap, scrub=scrub
+    )
+
+
+def _swap_meshes_package(
+    project: StrPath,
+    package: Package,
+    new: Sequence[Mesh],
+    *,
+    names: Sequence[str | None] | None,
+    at: Sequence[XY | None] | None,
+    layout: Layout,
+    seed: int | None,
+    gap: float,
+    scrub: bool,
+) -> MultiSwapReport:
+    """The whole of swap_meshes after its argument checks, minus the read: `new` swapped into the
+    mesh objects of `package`, written back to `project` in place. put_3mfs hands it the package
+    its slicer detection already read, as put_3mf does with _swap_package. A None name in `names`
+    leaves that object's name as it is and matches no object by name."""
     try:
         parsed = _parse_project(package)
         units = _group_units(parsed.objects)
@@ -2014,7 +2035,27 @@ def put_3mfs(new_3mf: StrPath, dst: StrPath) -> MultiSwapReport | None:
     """Writes the 3MF `new_3mf` to `dst`, like put_3mf but for several objects. When `dst` is an
     existing slicer project, the meshes of `new_3mf` (read_meshes, with their names when it has
     any) are swapped into it in place (swap_meshes: settings kept, objects added or removed to
-    match) and the MultiSwapReport is returned. Otherwise `dst` is replaced by a fresh copy of
-    `new_3mf`, its bytes verbatim, and None is returned. A `dst` that exists but isn't a zip is a
-    ThreeMFError, and is left untouched."""
-    raise NotImplementedError
+    match) and the MultiSwapReport is returned; objects of `new_3mf` without a name keep the name
+    of the object they replace, and match by position. Otherwise `dst` is replaced by a fresh copy
+    of `new_3mf`, its bytes verbatim, and None is returned. A `dst` that exists but isn't a zip is
+    a ThreeMFError, and is left untouched; so is one whose swap fails. `dst` is read once."""
+    package = _slicer_package(dst, strict=True)
+    if package is None:
+        as_path(new_3mf).copy(as_path(dst), override=True)
+        return None
+    meshes, names = _meshes_and_names(new_3mf)
+    return _swap_meshes_package(
+        dst, package, meshes, names=names, at=None, layout="row", seed=None, gap=5.0, scrub=True
+    )
+
+
+def _meshes_and_names(path: StrPath) -> tuple[list[Mesh], list[str | None] | None]:
+    """read_meshes(`path`) with the name of each mesh object (`MeshObject.name`, the first
+    copy's), or None for the names when none has one (an STL never has)."""
+    if as_path(path).suffix.lower() != ".3mf":
+        return read_meshes(path), None
+    units = _group_units(read_project_objects(path))
+    if not units:
+        raise ThreeMFError(f"{path}: no mesh objects")
+    names = [u.name for u in units]
+    return [u.mesh for u in units], names if any(n is not None for n in names) else None
