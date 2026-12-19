@@ -323,6 +323,108 @@ def test_plain_3mf_one_object_through_swap_meshes(tmp: LocalPath) -> None:
     assert report.objects[0].name is None and read_meshes(path)[0].size() == (3, 3, 3)
 
 
+# ---------------------------------------------------------------- swap_meshes, names
+
+
+def _settings_names(path: LocalPath) -> list[str]:
+    return re.findall(r'key="name" value="([^"]*)"', zip_entries(path)["Metadata/model_settings.config"].decode())
+
+
+def test_swap_meshes_matches_names_in_another_order(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    before = zip_entries(project)
+    big, small = box((0, 0, 0), (10, 10, 10)), box((0, 0, 0), (1, 2, 3))
+
+    report = swap_meshes(project, [big, small], names=["beta", "alpha"])
+
+    assert [m.size() for m in read_meshes(project)] == [(1, 2, 3), (10, 10, 10)]
+    assert [(r.name, r.new_size) for r in report.objects] == [("alpha", (1, 2, 3)), ("beta", (10, 10, 10))]  # build order
+    assert [o.name for o in read_project_objects(project)] == ["alpha", "beta"]
+    strip = re.compile(r'(key="source_offset_[xyz]" value=")[^"]*"')
+    settings = zip_entries(project)["Metadata/model_settings.config"].decode()
+    assert strip.sub(r"\1", settings) == strip.sub(r"\1", before["Metadata/model_settings.config"].decode())
+    assert _offsets(settings) == [("x", "0.5"), ("y", "1"), ("z", "1.5"), ("x", "5"), ("y", "5"), ("z", "5")]
+
+
+def test_swap_meshes_renames_the_objects_matched_by_position(tmp: LocalPath) -> None:
+    """'alpha' takes its object by name; 'gamma' names no object, so it takes the one left."""
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    report = swap_meshes(project, [box((0, 0, 0), (3, 3, 3)), box((0, 0, 0), (1, 1, 1))], names=["gamma", "alpha"])
+    assert [(r.name, r.new_size) for r in report.objects] == [("alpha", (1, 1, 1)), ("gamma", (3, 3, 3))]
+    assert [o.name for o in read_project_objects(project)] == ["alpha", "gamma"]
+    assert _settings_names(project) == ["alpha", "alpha", "gamma", "gamma"]  # object and part names
+    assert "gamma" not in zip_entries(project)["3D/Objects/object_2.model"].decode()  # stored in the settings only
+
+
+def test_swap_meshes_duplicate_names_fall_back_to_position(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    swap_meshes(project, [box((0, 0, 0), (3, 3, 3)), box((0, 0, 0), (1, 1, 1))], names=["beta", "beta"])
+    assert [m.size() for m in read_meshes(project)] == [(3, 3, 3), (1, 1, 1)]  # 'beta' twice: by position
+    assert [o.name for o in read_project_objects(project)] == ["beta", "beta"]
+
+    kit = tmp / "kit.3mf"  # two objects of one name: by position
+    puff_kit_project(kit, box((-8, -9, -1), (8, 9, 6)), box((-35, -4, -11), (10, 4, 9)))
+    report = swap_meshes(
+        kit, [box((0, 0, 0), (12, 12, 4)), box((0, 0, 0), (30, 6, 18))], names=["k2_steam_puff_kit", "other"]
+    )
+    assert [m.size() for m in read_meshes(kit)] == [(12, 12, 4), (30, 6, 18)]
+    assert [r.name for r in report.objects] == ["k2_steam_puff_kit", "other"]
+    assert [o.name for o in read_project_objects(kit)] == ["k2_steam_puff_kit", "other"]
+
+
+def test_swap_meshes_names_one_part_of_a_parent(tmp: LocalPath) -> None:
+    """A part of a two-part parent gets its own name; the parent, which holds the other part
+    too, keeps its name."""
+    project = tmp / "pair.3mf"
+    two_part_project(project, A, B)
+    report = swap_meshes(project, [A, B], names=["right", "L"])
+    assert [r.name for r in report.objects] == ["L", "right"]
+    assert [m.size() for m in read_meshes(project)] == [(4, 6, 8), (2, 2, 2)]  # "right" took the second part
+    assert _settings_names(project) == ["pair", "L", "right"]
+
+
+def test_swap_meshes_reports_only_the_name_really_stored(tmp: LocalPath) -> None:
+    """A part with no name record of its own shows its parent's name, which names the other part
+    too: the swap can't name it, and the report says the name the slicer will show."""
+    project = tmp / "pair.3mf"
+    two_part_project(project, A, B)
+    entries = zip_entries(project)
+    settings = entries["Metadata/model_settings.config"].decode().replace('      <metadata key="name" value="left"/>\n', "")
+    write_zip(project, {**entries, "Metadata/model_settings.config": settings})
+    report = swap_meshes(project, [A, B], names=["L", "R"])
+    assert [r.name for r in report.objects] == ["pair", "R"]
+    assert [o.name for o in read_project_objects(project)] == ["pair", "R"]
+
+
+def test_swap_meshes_names_the_objects_of_a_plain_3mf(tmp: LocalPath) -> None:
+    path = tmp / "plain.3mf"
+    plain_3mf_text(
+        path,
+        MODEL_HEAD + mesh_xml(A, "1").replace('id="1"', 'id="1" name="cube"') + mesh_xml(B, "2")
+        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
+    )
+    report = swap_meshes(path, [box((0, 0, 0), (4, 4, 4)), box((0, 0, 0), (6, 6, 6))], names=["first", "second"])
+    assert [r.name for r in report.objects] == ["first", "second"]
+    assert [o.name for o in read_project_objects(path)] == ["first", "second"]
+    assert [m.size() for m in read_meshes(path)] == [(4, 4, 4), (6, 6, 6)]
+
+    swap_meshes(path, [box((0, 0, 0), (1, 1, 1)), box((0, 0, 0), (2, 2, 2))], names=["second", 'a "<&>" b'])
+    assert [o.name for o in read_project_objects(path)] == ['a "<&>" b', "second"]
+    assert [m.size() for m in read_meshes(path)] == [(2, 2, 2), (1, 1, 1)]  # "second" took its object by name
+
+
+def test_swap_meshes_refuses_names_of_the_wrong_length(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    before = zip_entries(project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: 1 names for 2 meshes"):
+        swap_meshes(project, [A, B], names=["alpha"])
+    assert zip_entries(project) == before
+
+
 # ---------------------------------------------------------------- spans and edits
 
 

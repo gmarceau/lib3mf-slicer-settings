@@ -572,10 +572,7 @@ def _find_mesh_objects(
                 raise ThreeMFError(f"{name} has <components>: components go only one level")
         for parsed in _mesh_objects(model, name, spans, wanted.get(name, set())):
             for placement in _placements(parsed, name, root_name, items, parents):
-                if placement.parent is None:
-                    shown = settings_names.get((parsed.id, None))
-                else:
-                    shown = settings_names.get((placement.parent, parsed.id), settings_names.get((placement.parent, None)))
+                shown = _shown_name(settings_names, placement.parent, parsed.id)
                 placed_obj = MeshObject(
                     name, parsed.id, parsed.mesh, parsed.painted, placement.world, parsed.mesh_span,
                     placement.parent, shown if shown is not None else parsed.name,
@@ -583,6 +580,16 @@ def _find_mesh_objects(
                 placed.append((placement.order, placed_obj))
     placed.sort(key=lambda p: p[0])  # stable: copies at one position keep the file order
     return [obj for _, obj in placed]
+
+
+def _shown_name(names: Mapping[tuple[str, str | None], str], parent: str | None, oid: str) -> str | None:
+    """The name model_settings.config (its names: `_names_in`) gives the copy of mesh object `oid`
+    that `parent` places (None: a build item places it directly): its part's name, else its
+    parent <object>'s; for a build item, its own <object>'s. None when it gives none (the slicer
+    then shows the mesh <object>'s `name` attribute)."""
+    if parent is None:
+        return names.get((oid, None))
+    return names.get((parent, oid), names.get((parent, None)))
 
 
 def _settings_names(contents: Mapping[str, bytes]) -> dict[tuple[str, str | None], str]:
@@ -709,7 +716,8 @@ class SwapReport:
     the new mesh does not keep. The new mesh's own `colors`, if any, are written regardless."""
     name: str | None = None
     """The object's name, as the slicer shows it (see `_SwapUnit.name`), after the swap: the name
-    given to swap_meshes, else the one the project had; None when it has none."""
+    given to swap_meshes as the result really stores it, else the one the project had; None when
+    it has none."""
     added: bool = False
     """Whether swap_meshes added this object (a new mesh with no old object to replace): then
     there was no old mesh, and `old_size` is the size of the object it was cloned from."""
@@ -1161,13 +1169,18 @@ def _match(units: Sequence[_SwapUnit], count: int, names: Sequence[str] | None) 
     """How `count` new meshes pair with `units`. A new mesh whose name (`names[i]`) is the name
     of exactly one unit, and of no other new mesh, takes that unit; the other new meshes take
     the other units by position, in order. New meshes beyond the units are added; units beyond
-    the new meshes are removed. `names`, when given, has one name per new mesh."""
+    the new meshes are removed. `names`, when given, has one name per new mesh. The pairs come
+    in the units' order (build order), whatever the order of the new meshes."""
+    by_name: dict[int, int] = {}  # new mesh -> the unit its name takes
     if names is not None:
-        raise NotImplementedError("matching by name: l3s-1dk.4")
-    shared = min(len(units), count)
-    return _Match(
-        tuple((i, i) for i in range(shared)), tuple(range(shared, count)), tuple(range(shared, len(units)))
-    )
+        unit_names = [u.name for u in units]
+        for m, name in enumerate(names):
+            if unit_names.count(name) == 1 and names.count(name) == 1:
+                by_name[m] = unit_names.index(name)
+    free_units = [u for u in range(len(units)) if u not in by_name.values()]
+    free_new = [m for m in range(count) if m not in by_name]
+    pairs = sorted([(u, m) for m, u in by_name.items()] + list(zip(free_units, free_new)))
+    return _Match(tuple(pairs), tuple(free_new[len(free_units) :]), tuple(free_units[len(free_new) :]))
 
 
 def _settings_spans(package: Package) -> tuple[ET.Element, dict[ET.Element, _Span]] | None:
@@ -1208,12 +1221,45 @@ def _source_offset_edits(
     ]
 
 
-def _name_edits(
-    settings: ET.Element, spans: Mapping[ET.Element, _Span], unit: _SwapUnit, name: str
-) -> list[_XmlEdit]:
-    """The edits that name `unit` `name` in model_settings.config: the `name` <metadata> of its
-    part records, and of each parent <object> that holds no other part."""
-    raise NotImplementedError
+def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> tuple[dict[str, list[_XmlEdit]], str | None]:
+    """The edits that name `unit` `name`, by entry, and the name a read of the result shows for
+    it (its first copy's). In model_settings.config: the `name` <metadata> of its part records,
+    and of each <object> record of a parent that holds no other part (or of its own, placed by a
+    build item); a record without a `name` <metadata> gets none. When a copy is still shown no
+    name by model_settings.config (a plain 3MF, or no record for it), the `name` attribute of the
+    mesh's <object> in its model file, which the slicer shows then. The name shown is not `name`
+    only when a record keeps showing another (a part with no name of its own, inside a parent
+    named for several parts)."""
+    edits: dict[str, list[_XmlEdit]] = {}
+    shown: list[str | None] = [None] * len(unit.placements)
+    if project.settings is not None:
+        settings, spans = project.settings
+        records = _part_records(settings, unit)
+        by_id = {o.get("id"): o for o in settings.findall("object")}
+        direct = [unit.id] if any(p.parent is None for p in unit.placements) else []
+        owners = [
+            o for oid in (*unit.parents, *direct)
+            if (o := by_id.get(oid)) is not None and all(part in records for part in o.findall("part"))
+        ]
+        named: list[_XmlEdit] = [
+            _SetAttribute(spans[m], "value", name)
+            for record in dict.fromkeys([*records, *owners])
+            for m in record.findall("metadata")
+            if m.get("key") == "name"
+        ]
+        if named:
+            edits[MODEL_SETTINGS] = named
+        raw = project.package.contents[MODEL_SETTINGS]
+        names = _names_in(_xml(_apply_edits(raw, named, MODEL_SETTINGS).encode("utf-8"), MODEL_SETTINGS))
+        shown = [_shown_name(names, p.parent, unit.id) for p in unit.placements]
+    if None in shown:
+        if unit.file == DEFAULT_ROOT_MODEL:
+            model, model_spans = project.root
+        else:
+            model, model_spans = _parse_spans(project.package.contents[unit.file], unit.file, (_q("object"),))
+        obj = next(o for o in model.iter(_q("object")) if o.get("id") == unit.id)
+        edits[unit.file] = [_SetAttribute(model_spans[obj], "name", name)]
+    return edits, shown[0] if shown[0] is not None else name
 
 
 def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None) -> tuple[_PackageEdits, SwapReport]:
@@ -1234,14 +1280,14 @@ def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None)
     edits: dict[str, list[_XmlEdit]] = {unit.file: [_Replace(first.mesh_span, indent + _mesh_xml(fitted, indent))]}
     if project.settings is not None:
         settings, spans = project.settings
-        records = _source_offset_edits(settings, spans, unit, new.center())
-        if name is not None:
-            records += _name_edits(settings, spans, unit, name)
-        if records:
+        if records := _source_offset_edits(settings, spans, unit, new.center()):
             edits[MODEL_SETTINGS] = records
-    report = SwapReport(
-        len(unit.placements), unit.mesh.size(), new.size(), first.painted, name if name is not None else unit.name
-    )
+    shown = unit.name
+    if name is not None:
+        named, shown = _name_edits(project, unit, name)
+        for entry, entry_edits in named.items():
+            edits.setdefault(entry, []).extend(entry_edits)
+    report = SwapReport(len(unit.placements), unit.mesh.size(), new.size(), first.painted, shown)
     return _PackageEdits(edits, {}, []), report
 
 
@@ -1336,10 +1382,14 @@ def swap_meshes(
 ) -> MultiSwapReport:
     """Swaps the meshes `new` into the mesh objects of the 3MF at `project` — a slicer project or
     a plain one — and writes it in place, like swap_mesh does for one object. The match: a new
-    mesh whose name (`names`, one per mesh) is the name of exactly one object takes it; the rest
-    take the remaining objects by position, in build order (read_meshes' order). Each swapped
-    object is fitted to its own placement and gets its own source_offset_*; its settings
-    (extruder, overrides) are kept, and its name set to `names[i]` when given.
+    mesh whose name (`names`, one per mesh) is the name of exactly one object, and of no other
+    new mesh, takes that object; the rest take the remaining objects by position, in build order
+    (read_meshes' order), so duplicate names fall back to position. Each swapped object is fitted
+    to its own placement and gets its own source_offset_*; its settings (extruder, overrides) are
+    kept, and its name set to `names[i]` when given: in model_settings.config (its part's name,
+    and its object's when the object holds no other part), else in the `name` attribute of its
+    <object>, where the slicer reads it on a plain 3MF. The report lists the objects in build
+    order.
 
     New meshes beyond the project's objects are added, each cloned from the last object (its
     settings, rotation and plate), centred at `at[i]` when given, else placed by `layout` with
@@ -1350,6 +1400,8 @@ def swap_meshes(
     length, the 3MF has no mesh object, or an object's copies differ by more than an XY shift."""
     if not new:
         raise ThreeMFError(f"{project}: no meshes to swap in")
+    if names is not None and len(names) != len(new):
+        raise ThreeMFError(f"{project}: {len(names)} names for {len(new)} meshes")
     package = read_package(project)
     try:
         parsed = _parse_project(package)
@@ -1362,7 +1414,7 @@ def swap_meshes(
         gathered = _PackageEdits({}, {}, [])
         reports: list[SwapReport] = []
         for u, m in match.pairs:
-            edits, report = _swap_edits(parsed, units[u], new[m], None)
+            edits, report = _swap_edits(parsed, units[u], new[m], names[m] if names is not None else None)
             for entry, entry_edits in edits.edits.items():
                 gathered.edits.setdefault(entry, []).extend(entry_edits)
             reports.append(report)
