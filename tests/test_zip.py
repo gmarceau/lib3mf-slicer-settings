@@ -135,3 +135,31 @@ def test_write_package_with_a_bad_remove_key_is_a_threemf_error(
         write_package(path, package, replace, remove=remove)
     assert path.read(mode="rb") == before
     assert [p.name for p in tmp.list()] == ["p.3mf"]
+
+
+def test_write_package_inserts_added_entries_after_their_folder(tmp: LocalPath) -> None:
+    """An added entry goes after the last entry of its folder, with its compression and date (after
+    the one added before it there); one whose folder has none goes at the end, deflated."""
+    path = tmp / "p.3mf"
+    with zipfile.ZipFile(str(path), "w") as z:
+        z.writestr(zipfile.ZipInfo("3D/a.model", (2020, 1, 2, 3, 4, 6)), b"a")
+        z.writestr(zipfile.ZipInfo("Metadata/x.config", (2021, 1, 1, 0, 0, 0)), b"x", zipfile.ZIP_DEFLATED)
+    package = read_package(path)
+
+    write_package(path, package, {}, add={"3D/b.model": "b", "Other/new.txt": "n", "3D/c.model": "c"})
+
+    with zipfile.ZipFile(str(path)) as z:
+        infos = z.infolist()
+        assert [i.filename for i in infos] == ["3D/a.model", "3D/b.model", "3D/c.model", "Metadata/x.config", "Other/new.txt"]
+        assert [i.compress_type for i in infos] == [zipfile.ZIP_STORED] * 3 + [zipfile.ZIP_DEFLATED] * 2
+        assert infos[1].date_time == infos[0].date_time
+        assert [z.read(i) for i in infos] == [b"a", b"b", b"c", b"x", b"n"]
+
+
+def test_write_package_refuses_to_add_an_entry_it_has(tmp: LocalPath) -> None:
+    path = tmp / "p.3mf"
+    package = _plain_zip(path)
+    before = path.read(mode="rb")
+    with pytest.raises(ThreeMFError, match="zip entries to add already exist: a.txt"):
+        write_package(path, package, {}, add={"a.txt": "new"})
+    assert path.read(mode="rb") == before

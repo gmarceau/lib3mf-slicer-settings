@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+import uuid
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -710,8 +711,8 @@ class SwapReport:
     objects: int
     """How many objects had their mesh replaced: one per placement, so copies of one object
     (several build items or components for it) each count."""
-    old_size: Vec
-    """The bounding-box size the replaced meshes shared."""
+    old_size: Vec | None
+    """The bounding-box size the replaced meshes shared; None for an added object (no old mesh)."""
     new_size: Vec
     """The bounding-box size of the new mesh."""
     dropped_paint: bool
@@ -723,7 +724,7 @@ class SwapReport:
     it has none."""
     added: bool = False
     """Whether swap_meshes added this object (a new mesh with no old object to replace): then
-    there was no old mesh, and `old_size` is the size of the object it was cloned from."""
+    there was no old mesh, and `old_size` is None."""
 
 
 def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> Mesh:
@@ -844,11 +845,13 @@ def _write_edits(project: StrPath, package: Package, edits: _PackageEdits, *, sc
         texts = _render_edits(package, edits.edits)
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
+    added = edits.add
     if scrub:
-        scrubbed, _ = _scrubbed_entries(package, texts)
-        texts = {**texts, **scrubbed}
+        scrubbed, _ = _scrubbed_entries(package, texts, added)
+        texts = {**texts, **{name: text for name, text in scrubbed.items() if name not in added}}
+        added = {name: scrubbed.get(name, text) for name, text in added.items()}
     texts = {name: text for name, text in texts.items() if name not in edits.remove}  # a removed entry isn't written
-    write_package(project, package, texts, add=edits.add, remove=edits.remove)
+    write_package(project, package, texts, add=added, remove=edits.remove)
 
 
 def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
@@ -1381,33 +1384,325 @@ class _Ids(NamedTuple):
     """The fresh ids of one added object, unused anywhere in the package."""
 
     file: str
-    """The new model file's zip entry name, 3D/Objects/object_K.model."""
+    """The new model file's zip entry name, 3D/Objects/object_K.model (used only when the
+    template's mesh lives in a model file of its own)."""
     child: str
-    """The mesh object's id in that file."""
+    """The mesh object's id (in the new file, or in the root model)."""
     parent: str
-    """The root-model parent object's id (the object the slicer lists)."""
+    """The root-model parent object's id (the object the slicer lists); unused when the
+    template is placed by a build item directly."""
     identify: str
     """The plate <model_instance>'s identify_id: one more than the largest one used."""
 
 
-def _fresh_ids(project: _Project, count: int) -> list[_Ids]:
-    """`count` sets of ids for added objects, none used in the project's package nor by each other."""
-    raise NotImplementedError
+_OBJECT_ID_RE = re.compile(rb"""<(?:[\w.-]+:)?object\s[^>]*?\bid\s*=\s*["'](\d+)["']""")
+"""The id of an <object> start tag, in any model file's bytes."""
 
 
-def _add_edits(
-    project: _Project, template: _SwapUnit, new: Mesh, ids: _Ids, xy: XY, name: str | None
-) -> tuple[_PackageEdits, SwapReport]:
-    """The edits that add `new` as an object cloned from `template` (the project's last unit),
-    with `ids`, its centre placed at `xy` on the bed and its lowest point at the template's
-    lowest world Z, keeping the template's rotation: a new model file (the template file's
-    header around `new`'s <mesh>) and its rel; a root <object> with its <component> and a build
-    <item> after the template's, with fresh p:UUIDs; a model_settings.config <object> block copied
-    from the template's (extruder and overrides kept; `name`; part id; identity matrix;
-    source_offset_* set to `new`'s centre), a <model_instance> on the template's plate, and an
-    <assemble_item> when the file has <assemble>. A plain 3MF gets only the root <object> and
-    <item>. The report has `added` set."""
-    raise NotImplementedError
+def _fresh_ids(project: _Project, count: int, parents: bool) -> list[_Ids]:
+    """`count` sets of ids for added objects, none used in the project's package nor by each
+    other. Object ids are taken above every <object> id of every model file and every <object>
+    and <part> id of model_settings.config (Creality Print keeps them unique across files): two
+    each when the added objects get a parent (`parents`), else one (`_Ids.parent` then unused)."""
+    contents = project.package.contents
+    used = [0]
+    for name, data in contents.items():
+        if name.endswith(".model"):
+            used += [int(m.group(1)) for m in _OBJECT_ID_RE.finditer(data)]
+    identify = [0]
+    if project.settings is not None:
+        config = project.settings[0]
+        for elem in (*config.iter("object"), *config.iter("part")):
+            if (oid := elem.get("id", "")).isdigit():
+                used.append(int(oid))
+        for instance in config.iter("model_instance"):
+            if (value := _metadata(instance, "identify_id") or "").isdigit():
+                identify.append(int(value))
+    next_id, next_identify = max(used) + 1, max(identify) + 1
+    files = set(contents)
+    ids: list[_Ids] = []
+    for k in range(count):
+        child, parent = next_id, next_id + 1
+        next_id += 2 if parents else 1
+        n = parent
+        while f"3D/Objects/object_{n}.model" in files:
+            n += 1
+        files.add(f"3D/Objects/object_{n}.model")
+        ids.append(_Ids(f"3D/Objects/object_{n}.model", str(child), str(parent), str(next_identify + k)))
+    return ids
+
+
+class _Added(NamedTuple):
+    """One object swap_meshes adds: its new mesh, ids, centre on the bed and name (None: the
+    template's)."""
+
+    mesh: Mesh
+    ids: _Ids
+    xy: XY
+    name: str | None
+
+
+def _indent(raw: bytes, span: _Span) -> str:
+    """The indentation the element at `span` (which starts at its indentation) has."""
+    element = raw[span[0] : span[1]]
+    return element[: len(element) - len(element.lstrip(b" \t"))].decode("ascii")
+
+
+def _prefix(raw: bytes, ns: str) -> str | None:
+    """The prefix the XML file `raw` declares for the namespace `ns`; None when it declares none."""
+    m = re.search(rb"""xmlns:([\w.-]+)\s*=\s*["']""" + re.escape(ns.encode()) + rb"""["']""", raw)
+    return None if m is None else m.group(1).decode("ascii")
+
+
+def _copy(raw: bytes, span: _Span) -> bytes:
+    """The bytes of the element of `raw` at `span`, without its indentation: what an added
+    element is copied from, its edits at positions in these bytes."""
+    return raw[span[0] : span[1]].lstrip(b" \t")
+
+
+def _whole(element: bytes) -> _Span:
+    return (0, len(element))
+
+
+def _uuid_edit(elem: ET.Element, element: bytes, prefix: str | None) -> list[_XmlEdit]:
+    """A fresh p:UUID for the copy (`element`) of `elem`, when `elem` has one."""
+    if prefix is None or elem.get(_q("UUID", PROD_NS)) is None:
+        return []
+    return [_SetAttribute(_whole(element), f"{prefix}:UUID", str(uuid.uuid4()))]
+
+
+def _metadata_edits(element: bytes, values: Mapping[str, str], what: str) -> list[_XmlEdit]:
+    """The edits that set the `value` of the <metadata> directly inside the copied record
+    `element` whose key is in `values`."""
+    tree, spans = _parse_spans(element, what, ("metadata",))
+    return [
+        _SetAttribute(spans[m], "value", values[key]) for m in tree.findall("metadata") if (key := m.get("key", "")) in values
+    ]
+
+
+IDENTITY_MATRIX = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"
+"""model_settings.config's `matrix` of a part its component does not move."""
+
+
+def _transform_text(t: Affine) -> str:
+    return " ".join(format_number(x) for x in t.m)
+
+
+def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) -> tuple[_PackageEdits, list[SwapReport]]:
+    """The edits that add each of `added` as an object cloned from `template` (the project's
+    last unit; its last copy), and their reports (`added` set, no `old_size`). Each new mesh is
+    centred on the origin of its object, placed by a build item with the template's rotation
+    (its copy's whole world transform, less the shift), its centre at its `xy` and its lowest
+    point at the template's lowest world Z. Template placed by a parent: a new model file (the
+    template file's header around a copy of the template's mesh <object> holding the new mesh)
+    and its rel in 3D/_rels/3dmodel.model.rels (made when missing), or a mesh <object> after the
+    template's when its mesh is in the root model; a root <object> with one <component> (no
+    transform); a build <item> after the last one; fresh p:UUIDs where the template has them.
+    Template placed by a build item directly (a plain 3MF): a copy of its mesh <object> and a build
+    <item>. When the project has model_settings.config: a copy of the template's <object> block
+    (extruder and overrides kept; only the template's part, its id the new mesh object's; the name;
+    identity `matrix`; source_offset_* set to the new mesh's centre), a <model_instance> after the
+    last one of the template's plate (instance 0, a fresh identify_id), and an <assemble_item>
+    after the last one, when the template has them. A name with no settings record to hold it goes
+    in the `name` attribute of the mesh <object>."""
+    contents = project.package.contents
+    root, root_spans = project.root
+    root_raw = contents[DEFAULT_ROOT_MODEL]
+    last = template.placements[-1]
+    root_id = last.parent if last.parent is not None else template.id
+    objects = list(root.iter(_q("object")))
+    by_id = {o.get("id", ""): o for o in objects}
+    items = list(root.iter(_q("item")))
+    template_item = [i for i in items if i.get("objectid", "") == root_id][-1]
+    lowest = min(last.world.apply(v)[2] for v in template.mesh.vertices)
+    linear = Affine((*last.world.m[:9], 0.0, 0.0, 0.0))
+    in_root = template.file == DEFAULT_ROOT_MODEL
+    root_prefix = _prefix(root_raw, PROD_NS)
+    if root_prefix is None and last.parent is not None and not in_root:
+        raise ThreeMFError(f"{DEFAULT_ROOT_MODEL} declares no prefix for {PROD_NS}, needed for p:path")
+
+    file_raw = contents[template.file]
+    if in_root:
+        model, model_spans = root, root_spans
+    else:
+        model, model_spans = _parse_spans(file_raw, template.file, (_q("object"), _q("mesh")))
+    file_objects = list(model.iter(_q("object")))
+    template_obj = next(o for o in file_objects if o.get("id") == template.id)
+    obj_span = model_spans[template_obj]
+    mesh_span = model_spans[next(e for e in template_obj if e.tag == _q("mesh"))]
+    mesh_indent = _indent(file_raw, mesh_span)
+    file_prefix = _prefix(file_raw, PROD_NS)
+    strip = len(file_raw[obj_span[0] : obj_span[1]]) - len(file_raw[obj_span[0] : obj_span[1]].lstrip(b" \t"))
+    mesh_in_obj = (mesh_span[0] - obj_span[0] - strip, mesh_span[1] - obj_span[0] - strip)  # in the copy _clone makes
+
+    settings_block: ET.Element | None = None
+    template_instance: ET.Element | None = None
+    instance_after: ET.Element | None = None
+    template_assembled: ET.Element | None = None
+    if project.settings is not None:
+        config, _ = project.settings
+        settings_block = next((o for o in config.findall("object") if o.get("id") == root_id), None)
+        for plate in config.iter("plate"):
+            instances = plate.findall("model_instance")
+            for instance in instances:
+                if _metadata(instance, "object_id") == root_id:
+                    template_instance, instance_after = instance, instances[-1]
+        template_assembled = next((a for a in config.iter("assemble_item") if a.get("object_id") == root_id), None)
+
+    edits: dict[str, list[_XmlEdit]] = {}
+    add: dict[str, str] = {}
+    new_files: list[str] = []  # the rel target of each new model file
+    reports: list[SwapReport] = []
+    for a in added:
+        new_root_id = a.ids.parent if last.parent is not None else a.ids.child
+        center = a.mesh.center()
+        local = [_sub(v, center) for v in a.mesh.vertices]
+        lo, hi = _world_box(local, linear)
+        shift = (a.xy[0] - (lo[0] + hi[0]) / 2, a.xy[1] - (lo[1] + hi[1]) / 2, lowest - lo[2])
+        transform = Affine((*linear.m[:9], *shift))
+        mesh = Mesh(local, a.mesh.triangles, a.mesh.colors, a.mesh.seams)
+        name_in_settings = a.name is not None and settings_block is not None
+
+        element = _copy(file_raw, obj_span)
+        obj_edits: list[_XmlEdit] = [
+            _SetAttribute(_whole(element), "id", a.ids.child),
+            _Replace(mesh_in_obj, mesh_indent + _mesh_xml(mesh, mesh_indent)),
+            *_uuid_edit(template_obj, element, file_prefix),
+        ]
+        if a.name is not None and not name_in_settings:
+            obj_edits.append(_SetAttribute(_whole(element), "name", a.name))
+        obj_text = _apply_edits(element, obj_edits, template.file)
+        if in_root:
+            edits.setdefault(DEFAULT_ROOT_MODEL, []).append(_InsertAfter(root_spans[objects[-1]], obj_text))
+        else:
+            first, end = model_spans[file_objects[0]][0], model_spans[file_objects[-1]][1]
+            head = file_raw[:first].decode("utf-8") + _indent(file_raw, obj_span)
+            add[a.ids.file] = head + obj_text + file_raw[end:].decode("utf-8")
+            new_files.append("/" + a.ids.file)
+        if last.parent is not None:
+            parent = by_id[last.parent]
+            ind = _indent(root_raw, root_spans[parent])
+            uuid_attr = f' {root_prefix}:UUID="{uuid.uuid4()}"' if root_prefix and parent.get(_q("UUID", PROD_NS)) else ""
+            components = list(parent.iter(_q("component")))
+            comp_uuid = (
+                f' {root_prefix}:UUID="{uuid.uuid4()}"'
+                if root_prefix and any(c.get(_q("UUID", PROD_NS)) for c in components) else ""
+            )
+            path = "" if in_root else f' {root_prefix}:path="/{a.ids.file}"'
+            edits.setdefault(DEFAULT_ROOT_MODEL, []).append(
+                _InsertAfter(
+                    root_spans[objects[-1]],
+                    f'<object id="{a.ids.parent}"{uuid_attr} type="model">\n{ind} <components>\n'
+                    f'{ind}  <component{path} objectid="{a.ids.child}"{comp_uuid} transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
+                    f"{ind} </components>\n{ind}</object>",
+                )
+            )
+        element = _copy(root_raw, root_spans[template_item])
+        item_edits: list[_XmlEdit] = [
+            _SetAttribute(_whole(element), "objectid", new_root_id),
+            _SetAttribute(_whole(element), "transform", _transform_text(transform)),
+            *_uuid_edit(template_item, element, root_prefix),
+        ]
+        edits.setdefault(DEFAULT_ROOT_MODEL, []).append(
+            _InsertAfter(root_spans[items[-1]], _apply_edits(element, item_edits, DEFAULT_ROOT_MODEL))
+        )
+
+        if project.settings is not None:
+            settings_raw = contents[MODEL_SETTINGS]
+            config, spans = project.settings
+            if settings_block is not None:
+                element = _copy(settings_raw, spans[settings_block])
+                block = _apply_edits(element, _block_edits(element, template, a, new_root_id), MODEL_SETTINGS)
+                edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[config.findall("object")[-1]], block))
+            if template_instance is not None and instance_after is not None:
+                element = _copy(settings_raw, spans[template_instance])
+                values = {"object_id": new_root_id, "instance_id": "0", "identify_id": a.ids.identify}
+                instance_text = _apply_edits(element, _metadata_edits(element, values, MODEL_SETTINGS), MODEL_SETTINGS)
+                edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[instance_after], instance_text))
+            if template_assembled is not None:
+                element = _copy(settings_raw, spans[template_assembled])
+                assembled_edits: list[_XmlEdit] = [
+                    _SetAttribute(_whole(element), "object_id", new_root_id),
+                    _SetAttribute(_whole(element), "instance_id", "0"),
+                    _SetAttribute(_whole(element), "transform", _transform_text(transform)),
+                ]
+                assembled = _apply_edits(element, assembled_edits, MODEL_SETTINGS)
+                last_assembled = list(config.iter("assemble_item"))[-1]
+                edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[last_assembled], assembled))
+        shown = a.name if a.name is not None else template.name
+        reports.append(SwapReport(1, None, a.mesh.size(), False, shown, True))
+
+    if new_files:
+        _rel_edits(contents, new_files, edits, add)
+    return _PackageEdits(edits, add, []), reports
+
+
+_MODEL_REL_TYPE = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
+
+
+def _rel_edits(contents: Mapping[str, bytes], targets: Sequence[str], edits: dict[str, list[_XmlEdit]], add: dict[str, str]) -> None:
+    """Adds a rel for each of `targets` (new model files) to 3D/_rels/3dmodel.model.rels: a copy
+    of its last <Relationship> with a fresh Id, after it; the whole file, in `add`, when the
+    package has none (or one without a <Relationship>)."""
+    rels = contents.get(MODEL_RELS)
+    tag = _q("Relationship", RELS_NS)
+    if rels is not None:
+        rel_root, rel_spans = _parse_spans(rels, MODEL_RELS, (tag,))
+        existing = list(rel_root.iter(tag))
+        if existing:
+            used = {r.get("Id", "") for r in existing}
+            n = len(existing)
+            element = _copy(rels, rel_spans[existing[-1]])
+            for target in targets:
+                n += 1
+                while f"rel-{n}" in used:
+                    n += 1
+                used.add(f"rel-{n}")
+                rel_edits: list[_XmlEdit] = [
+                    _SetAttribute(_whole(element), "Target", target),
+                    _SetAttribute(_whole(element), "Id", f"rel-{n}"),
+                    _SetAttribute(_whole(element), "Type", _MODEL_REL_TYPE),
+                ]
+                rel = _apply_edits(element, rel_edits, MODEL_RELS)
+                edits.setdefault(MODEL_RELS, []).append(_InsertAfter(rel_spans[existing[-1]], rel))
+            return
+        raise ThreeMFError(f"{MODEL_RELS} has no <Relationship> to copy")
+    lines = "".join(
+        f' <Relationship Target="{t}" Id="rel-{k}" Type="{_MODEL_REL_TYPE}"/>\n' for k, t in enumerate(targets, start=1)
+    )
+    add[MODEL_RELS] = (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="{RELS_NS}">\n{lines}</Relationships>'
+    )
+
+
+def _block_edits(element: bytes, template: _SwapUnit, a: _Added, root_id: str) -> list[_XmlEdit]:
+    """The edits that turn the copy `element` of the template's model_settings.config <object>
+    block into the added object's: its id; only the template's part kept (the first, for a
+    template placed directly), its id the new mesh object's, its `matrix` the identity and its
+    source_offset_* the new mesh's centre; the object's and the part's name `a.name`, when given."""
+    tree, spans = _parse_spans(element, MODEL_SETTINGS, ("object", "part", "metadata"))
+    parts = tree.findall("part")
+    direct = root_id == a.ids.child
+    keep = parts[0] if direct and parts else next((p for p in parts if p.get("id") == template.id), None)
+    out: list[_XmlEdit] = [_SetAttribute(spans[tree], "id", root_id)]
+    out += [_Remove(spans[p]) for p in parts if p is not keep]
+    center = dict(zip(("source_offset_x", "source_offset_y", "source_offset_z"), (format_number(c) for c in a.mesh.center())))
+    names = {"name": a.name} if a.name is not None else {}
+    out += [_SetAttribute(spans[m], "value", names[m.get("key", "")]) for m in tree.findall("metadata") if m.get("key") in names]
+    if keep is not None:
+        out.append(_SetAttribute(spans[keep], "id", a.ids.child))
+        values = {**center, "matrix": IDENTITY_MATRIX, **names}
+        out += [_SetAttribute(spans[m], "value", values[m.get("key", "")]) for m in keep.findall("metadata") if m.get("key") in values]
+    return out
+
+
+def _world_box(vertices: Iterable[Vec], world: Affine) -> tuple[Vec, Vec]:
+    """The world (min, max) corners of `vertices` placed by `world`."""
+    points = [world.apply(v) for v in vertices]
+    return (
+        (min(p[0] for p in points), min(p[1] for p in points), min(p[2] for p in points)),
+        (max(p[0] for p in points), max(p[1] for p in points), max(p[2] for p in points)),
+    )
 
 
 def _bed(package: Package) -> tuple[XY, XY]:
@@ -1417,10 +1712,17 @@ def _bed(package: Package) -> tuple[XY, XY]:
 
 
 def _row_positions(placed: Sequence[tuple[Vec, Vec]], sizes: Sequence[Vec], gap: float) -> list[XY]:
-    """The centres of new objects of `sizes` in a row: each one's world bounding box to the right
-    of the previous one's (the last of `placed`, world (min, max) corners, for the first) by
-    `gap`, centred on its Y."""
-    raise NotImplementedError
+    """The centres of new objects of `sizes` (world bounding-box sizes) in a row: the first one's
+    box `gap` to the right of the rightmost of `placed` (world (min, max) corners), each next one
+    `gap` to the right of the one before, all centred on the Y of the last of `placed`."""
+    (lo, hi) = placed[-1]
+    y = (lo[1] + hi[1]) / 2
+    x = max(h[0] for _, h in placed)
+    centres: list[XY] = []
+    for size in sizes:
+        centres.append((x + gap + size[0] / 2, y))
+        x += gap + size[0]
+    return centres
 
 
 def _random_positions(
@@ -1444,7 +1746,9 @@ def _placements_for_added(
     """The centre on the bed of each added object of `sizes`: `at[i]` when given, else by
     `layout` among the objects already `placed` (world (min, max) corners) and the ones `at`
     places; "random" falls back to the row when it finds no spots."""
-    raise NotImplementedError
+    if at is not None or layout != "row":
+        raise NotImplementedError("placement options for added objects: l3s-1dk.7")
+    return _row_positions(placed, sizes, gap)
 
 
 def swap_meshes(
@@ -1487,8 +1791,6 @@ def swap_meshes(
         if not units:
             raise ThreeMFError("no mesh objects")
         match = _match(units, len(new), names)
-        if match.added:
-            raise NotImplementedError("adding objects: l3s-1dk.6")
         gathered = _PackageEdits({}, {}, [])
         reports: list[SwapReport] = []
         for u, m in match.pairs:
@@ -1498,6 +1800,24 @@ def swap_meshes(
         if match.removed:
             kept = [units[u] for u, _ in match.pairs]
             gathered.merge(_remove_edits(parsed, [units[u] for u in match.removed], kept))
+        if match.added:
+            template = units[-1]
+            placed = [
+                _world_box(fit_mesh(units[u].mesh, new[m], units[u].placements[0].world).vertices, p.world)
+                for u, m in match.pairs
+                for p in units[u].placements
+            ]
+            linear = Affine((*template.placements[-1].world.m[:9], 0.0, 0.0, 0.0))
+            sizes = [_sub(*reversed(_world_box(new[m].vertices, linear))) for m in match.added]
+            xys = _placements_for_added(placed, sizes, at, layout, DEFAULT_BED, gap, seed)
+            ids = _fresh_ids(parsed, len(match.added), template.placements[-1].parent is not None)
+            added = [
+                _Added(new[m], i, xy, names[m] if names is not None else None)
+                for m, i, xy in zip(match.added, ids, xys)
+            ]
+            edits, added_reports = _add_edits(parsed, template, added)
+            gathered.merge(edits)
+            reports += added_reports
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
     _write_edits(project, package, gathered, scrub=scrub)
@@ -1575,14 +1895,18 @@ def _utf8_entries(package: Package, texts: Mapping[str, str] = {}) -> Iterator[t
             continue
 
 
-def _scrubbed_entries(package: Package, texts: Mapping[str, str]) -> tuple[dict[str, str], int]:
-    """The entries of `package` whose text holds an absolute path, those paths cut to bare file
-    names (an entry `texts` rewrites is scrubbed as it now stands), and how many paths were cut.
-    Only the changed entries are returned, for the caller to merge over `texts`."""
+def _scrubbed_entries(
+    package: Package, texts: Mapping[str, str], added: Mapping[str, str] = {}
+) -> tuple[dict[str, str], int]:
+    """The entries of `package`, and the entries `added` to it (name to text), whose text holds an
+    absolute path, those paths cut to bare file names (an entry `texts` rewrites is scrubbed as it
+    now stands), and how many paths were cut. The names of the added entries are entries of the
+    3MF too, never paths to cut. Only the changed entries are returned, for the caller to merge
+    over `texts` and `added`."""
     scrubbed: dict[str, str] = {}
     changed = 0
-    parts = frozenset(package.contents)
-    for name, text in _utf8_entries(package, texts):
+    parts = frozenset(package.contents) | frozenset(added)
+    for name, text in [*_utf8_entries(package, texts), *added.items()]:
         patched, paths = _scrubbed_text(text, parts)
         if paths:
             scrubbed[name] = patched

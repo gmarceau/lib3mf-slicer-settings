@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import tempfile
+import time
 import zipfile
 import zlib
 from collections.abc import Iterable, Mapping
@@ -66,15 +67,14 @@ def write_package(
     remove: Iterable[str] = (),
 ) -> None:
     """Writes `package` to `path` (which must exist), with the same entries in the same order,
-    the text of those in `replace` swapped in, those in `remove` left out, and those in `add`
-    appended after the rest, in `add`'s order (an added entry is stored deflated). An `add` key
-    naming an entry the package keeps, a `remove` key matching no entry, or one also in `replace`,
-    is a ThreeMFError raised before anything is written, like a bad `replace` key. Keeps the zip
-    comment and the file mode of `path`; goes through a unique temp file next to it, removed on error. A replace key matching no entry,
-    or an entry of `package` with no content, is a ThreeMFError naming the bad keys, raised before
-    anything is written — a mismatched name can't silently drop a requested change."""
-    if add:
-        raise NotImplementedError("write_package: add (l3s-1dk.6)")
+    the text of those in `replace` swapped in and those in `remove` left out. Each entry of `add`
+    is inserted after the last entry of its folder (after the one `add` put there before it, in
+    `add`'s order), with that entry's compression and date; an entry whose folder has none goes
+    at the end, deflated. Keeps the zip comment and the file mode of `path`; goes through a unique
+    temp file next to it, removed on error. A `replace` or `remove` key matching no entry, a key
+    both replaced and removed, an `add` key naming an entry the package already has, or an entry
+    of `package` with no content, is a ThreeMFError naming the bad keys, raised before anything is
+    written — a mismatched name can't silently drop a requested change."""
     dest = as_path(path)
     entry_names = {info.filename for info in package.infos}
     unmatched = sorted(set(replace) - entry_names)
@@ -87,6 +87,9 @@ def write_package(
     both = sorted(removed & set(replace))
     if both:
         raise ThreeMFError(f"zip entries both replaced and removed: {', '.join(both)}")
+    clash = sorted(set(add or {}) & entry_names)
+    if clash:
+        raise ThreeMFError(f"zip entries to add already exist: {', '.join(clash)}")
     missing = sorted(entry_names - set(package.contents))
     if missing:
         raise ThreeMFError(f"the package has no content for: {', '.join(missing)}")
@@ -96,13 +99,39 @@ def write_package(
     try:
         with zipfile.ZipFile(tmp, "w") as out:
             out.comment = package.comment
-            for info in package.infos:
-                if info.filename in removed:
-                    continue
-                data = replace[info.filename].encode("utf-8") if info.filename in replace else package.contents[info.filename]
+            for info, data in _with_added(package, replace, removed, add or {}):
                 out.writestr(info, data)
         tmp.chmod(stat.S_IMODE(dest.stat().st_mode))
         tmp.move(dest)
     finally:
         if tmp.exists():
             tmp.delete()
+
+
+def _folder(name: str) -> str:
+    return name.rpartition("/")[0]
+
+
+def _with_added(
+    package: Package, replace: Mapping[str, str], removed: set[str], add: Mapping[str, str]
+) -> list[tuple[zipfile.ZipInfo, bytes]]:
+    """The entries write_package writes, in order, with their bytes: `package`'s kept ones
+    (`replace` swapped in), and each of `add` after the last entry of its folder (`write_package`)."""
+    entries = [
+        (info, replace[info.filename].encode("utf-8") if info.filename in replace else package.contents[info.filename])
+        for info in package.infos
+        if info.filename not in removed
+    ]
+    for name, text in add.items():
+        folder = _folder(name)
+        after = max((k for k, (info, _) in enumerate(entries) if _folder(info.filename) == folder), default=None)
+        if after is None:
+            info = zipfile.ZipInfo(name, time.localtime()[:6])
+            info.compress_type = zipfile.ZIP_DEFLATED
+            entries.append((info, text.encode("utf-8")))
+        else:
+            sibling = entries[after][0]
+            info = zipfile.ZipInfo(name, sibling.date_time)
+            info.compress_type = sibling.compress_type
+            entries.insert(after + 1, (info, text.encode("utf-8")))
+    return entries

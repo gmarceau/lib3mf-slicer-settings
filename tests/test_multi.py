@@ -553,6 +553,152 @@ def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> 
     assert [o.parent for o in read_project_objects(project)] == ["101"]
 
 
+# ---------------------------------------------------------------- swap_meshes, adding objects
+
+
+def _world_boxes(path: LocalPath) -> list[tuple[Vec, Vec]]:
+    """The world (min, max) corners of each mesh object of the 3MF at `path`, in build order."""
+    boxes: list[tuple[Vec, Vec]] = []
+    for o in read_project_objects(path):
+        points = [o.world.apply(v) for v in o.mesh.vertices]
+        boxes.append((
+            (min(p[0] for p in points), min(p[1] for p in points), min(p[2] for p in points)),
+            (max(p[0] for p in points), max(p[1] for p in points), max(p[2] for p in points)),
+        ))
+    return boxes
+
+
+def _in_a_row(boxes: list[tuple[Vec, Vec]], gap: float = 5.0) -> bool:
+    """Whether each box sits `gap` to the right of the one before, on its Y centre."""
+    return all(
+        math.isclose(b[0][0] - a[1][0], gap) and math.isclose(b[0][1] + b[1][1], a[0][1] + a[1][1])
+        for a, b in zip(boxes, boxes[1:])
+    )
+
+
+def test_swap_meshes_one_to_three_adds_objects_in_a_row(tmp: LocalPath) -> None:
+    """Each extra mesh is a new object cloned from the last one: its own model file and rel, root
+    object, build item, settings block (extruder kept, named, identity matrix, source_offset_* its
+    mesh's centre), plate instance and assemble item; set in a row right of the last object, on the
+    bed. The rest of the project is kept, and the result swaps like any project."""
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+    before = zip_entries(project)
+    wide, small = box((0, 0, 0), (10, 20, 30)), box((5, 5, 5), (7, 9, 11))
+
+    report = swap_meshes(project, [A, wide, small], names=["alpha", "wide", "small"])
+
+    after = zip_entries(project)
+    assert list(after) == [
+        "_rels/.rels", "3D/3dmodel.model", "3D/Objects/object_1.model", "3D/Objects/object_103.model",
+        "3D/Objects/object_105.model", "Metadata/project_settings.config", "Metadata/model_settings.config",
+        "Metadata/plate_1.png", "3D/_rels/3dmodel.model.rels",
+    ]
+    for name in ("Metadata/project_settings.config", "Metadata/plate_1.png", "_rels/.rels"):
+        assert after[name] == before[name], name
+    assert (report.added, report.removed) == (2, 0)
+    assert [(r.objects, r.name, r.added, r.old_size) for r in report.objects] == [
+        (1, "alpha", False, (2, 2, 2)), (1, "wide", True, None), (1, "small", True, None)
+    ]
+    assert [r.new_size for r in report.objects] == [(2, 2, 2), (10, 20, 30), (2, 4, 6)]
+
+    assert [m.size() for m in read_meshes(project)] == [(2, 2, 2), (10, 20, 30), (2, 4, 6)]
+    assert [(o.parent, o.id, o.name) for o in read_project_objects(project)] == [
+        ("101", "1", "alpha"), ("103", "102", "wide"), ("105", "104", "small")
+    ]
+    boxes = _world_boxes(project)
+    assert _in_a_row(boxes) and [lo[2] for lo, _ in boxes] == pytest.approx([0, 0, 0])
+
+    settings = after["Metadata/model_settings.config"].decode()
+    assert re.findall(r'<object id="(\d+)">', settings) == ["101", "103", "105"]
+    assert re.findall(r'<part id="(\d+)"', settings) == ["1", "102", "104"]
+    assert re.findall(r'key="extruder" value="(\d+)"', settings) == ["1"] * 3
+    assert re.findall(r'key="name" value="([^"]*)"', settings) == ["alpha", "alpha", "wide", "wide", "small", "small"]
+    assert settings.count('key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"') == 3
+    assert [v for _, v in _offsets(settings)] == ["0", "0", "0", "5", "10", "15", "6", "7", "8"]
+    assert re.findall(r'key="object_id" value="(\d+)"', settings) == ["101", "103", "105"]
+    assert re.findall(r'key="identify_id" value="(\d+)"', settings) == ["800", "801", "802"]
+    root = after["3D/3dmodel.model"].decode()
+    items = re.findall(r'<item objectid="(\d+)" transform="([^"]*)"', root)
+    assert [i for i, _ in items] == ["101", "103", "105"]
+    assert re.findall(r'<assemble_item object_id="(\d+)" instance_id="0" transform="([^"]*)"', settings) == items
+    rels = after["3D/_rels/3dmodel.model.rels"].decode()
+    assert re.findall(r'Target="([^"]*)"', rels) == ["/3D/Objects/object_103.model", "/3D/Objects/object_105.model"]
+
+    again = swap_meshes(project, [B, B, B])  # the result swaps like any project
+    assert (again.added, again.removed) == (0, 0)
+    assert [m.size() for m in read_meshes(project)] == [(4, 6, 8)] * 3
+
+
+def test_swap_meshes_added_objects_get_fresh_unique_ids(tmp: LocalPath) -> None:
+    """Puff kit 2 -> 5: object ids (unique across all model files and settings records), p:UUIDs,
+    rel ids and identify ids are all fresh and distinct; the new files go after object_3.model."""
+    project = tmp / "kit.3mf"
+    puff_kit_project(project, A, B)
+    before = zip_entries(project)
+
+    report = swap_meshes(project, [A, B, C, A, B])
+
+    after = zip_entries(project)
+    assert report.added == 3
+    new_files = ["3D/Objects/object_6.model", "3D/Objects/object_8.model", "3D/Objects/object_10.model"]
+    assert list(after) == [*list(before)[:5], *new_files, *list(before)[5:]]
+    object_ids = [i for name, data in after.items() if name.endswith(".model") for i in re.findall(rb'<object id="(\d+)"', data)]
+    assert len(object_ids) == len(set(object_ids)) == 10
+    uuids = [u for name, data in after.items() if name.endswith(".model") for u in re.findall(rb'p:UUID="([^"]*)"', data)]
+    assert len(uuids) == len(set(uuids))
+    rels = after["3D/_rels/3dmodel.model.rels"].decode()
+    assert re.findall(r'Id="([^"]*)"', rels) == ["rel-1", "rel-2", "rel-3", "rel-4", "rel-5"]
+    assert re.findall(r'Target="([^"]*)"', rels)[2:] == ["/" + f for f in new_files]
+    settings = after["Metadata/model_settings.config"].decode()
+    identify = re.findall(r'key="identify_id" value="(\d+)"', settings)
+    assert len(identify) == len(set(identify)) == 5
+    assert [o.parent for o in read_project_objects(project)] == ["2", "4", "6", "8", "10"]
+    assert [m.size() for m in read_meshes(project)] == [A.size(), B.size(), C.size(), A.size(), B.size()]
+    boxes = _world_boxes(project)  # the row starts right of the rightmost object, not of the last
+    assert _in_a_row(boxes[2:]) and math.isclose(boxes[2][0][0], max(boxes[0][1][0], boxes[1][1][0]) + 5)
+
+
+def test_swap_meshes_adds_one_part_of_a_two_part_parent(tmp: LocalPath) -> None:
+    """Cloned from the last part ("right", extruder 2) of a two-part parent: the new model file
+    holds one mesh object, the new settings block one part."""
+    project = tmp / "pair.3mf"
+    two_part_project(project, A, B)
+
+    swap_meshes(project, [A, B, C], names=["left", "right", "third"])
+
+    after = zip_entries(project)
+    child = after["3D/Objects/object_5.model"].decode()
+    assert re.findall(r'<object id="(\d+)"', child) == ["4"]
+    settings = after["Metadata/model_settings.config"].decode()
+    block = settings[settings.index('<object id="5">') :]
+    block = block[: block.index("</object>")]
+    assert re.findall(r'<part id="(\d+)"', block) == ["4"]
+    assert re.findall(r'key="extruder" value="(\d+)"', block) == ["1", "2"]
+    assert [(o.parent, o.id, o.name) for o in read_project_objects(project)] == [
+        ("3", "1", "left"), ("3", "2", "right"), ("5", "4", "third")
+    ]
+
+
+def test_swap_meshes_adds_objects_to_a_plain_3mf(tmp: LocalPath) -> None:
+    """No settings: only a mesh <object> and a build <item> each, named by their attribute."""
+    project = tmp / "plain.3mf"
+    plain_3mf(project, A)
+    before = zip_entries(project)
+
+    report = swap_meshes(project, [A, B, C], names=["a", "b", "c"])
+
+    after = zip_entries(project)
+    assert list(after) == list(before) and report.added == 2
+    root = after["3D/3dmodel.model"].decode()
+    assert re.findall(r'<object id="(\d+)"', root) == ["1", "2", "3"]
+    assert re.findall(r'<item objectid="(\d+)"', root) == ["1", "2", "3"]
+    assert [(o.id, o.name) for o in read_project_objects(project)] == [("1", "a"), ("2", "b"), ("3", "c")]
+    assert [m.size() for m in read_meshes(project)] == [A.size(), B.size(), C.size()]
+    boxes = _world_boxes(project)
+    assert _in_a_row(boxes) and [lo[2] for lo, _ in boxes] == pytest.approx([-1, -1, -1])
+
+
 # ---------------------------------------------------------------- spans and edits
 
 

@@ -591,7 +591,7 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
     report = put_3mf(new, project)
     assert report is not None
     assert report.objects == 1 and not report.dropped_paint
-    assert close(report.old_size, (2, 2, 2)) and close(report.new_size, (4, 4, 4))
+    assert report.old_size is not None and close(report.old_size, (2, 2, 2)) and close(report.new_size, (4, 4, 4))
     assert is_slicer_project(project)  # settings kept: it is still a slicer project
     assert close(read_mesh(project).size(), (4, 4, 4))
 
