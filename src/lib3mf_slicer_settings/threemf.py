@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from plumbum.path.local import LocalPath
 
@@ -983,6 +983,198 @@ def _render_edits(package: Package, edits: Mapping[str, Sequence[_XmlEdit]]) -> 
     raise NotImplementedError
 
 
+# ---------------------------------------------------------------- several objects: the slices
+#
+# swap_meshes in steps, each a pure function from what the parse found to edits (`_XmlEdit`) and
+# entries to add or remove: match the units with the new meshes; for each matched pair, the
+# swap of its <mesh> and its records (source_offset_*, names); for each removed unit, the removal
+# of its elements and files; for each added mesh, a clone of the last template unit, placed by
+# `_placements_for_added`.
+
+Layout = Literal["row", "random"]
+"""How swap_meshes places added objects that `at` does not place: "row" puts each to the right
+of the previous object (a `gap` apart), "random" at seeded random spots on the bed that overlap
+nothing, falling back to the row when none fits."""
+
+XY = tuple[float, float]
+"""A point on the bed (x, y), in mm."""
+
+DEFAULT_BED: tuple[XY, XY] = ((0.0, 0.0), (256.0, 256.0))
+"""The bed's (min, max) corners when a project's settings don't give `printable_area`."""
+
+
+@dataclass
+class _PackageEdits:
+    """Everything swap_meshes changes in a package, gathered step by step and written at once:
+    the in-place edits of each entry (`_render_edits`), the entries to add (name to text, in the
+    order to write them), and the entries to remove."""
+
+    edits: dict[str, list[_XmlEdit]]
+    add: dict[str, str]
+    remove: list[str]
+
+
+def read_meshes(path: StrPath) -> list[Mesh]:
+    """The meshes of an STL or a 3MF, one per mesh object, in build order (the order the slicer's
+    object list shows them: the build items', then the components' inside each parent), each in
+    its local coordinates, with its `paint_color` and `paint_seam` paint like read_mesh's. Copies
+    of one mesh object give one mesh. An STL gives one mesh. ThreeMFError when the suffix is
+    neither .stl nor .3mf, or the 3MF has no mesh object."""
+    raise NotImplementedError
+
+
+def _match(units: Sequence[_SwapUnit], count: int, names: Sequence[str] | None) -> _Match:
+    """How `count` new meshes pair with `units`. A new mesh whose name (`names[i]`) is the name
+    of exactly one unit, and of no other new mesh, takes that unit; the other new meshes take
+    the other units by position, in order. New meshes beyond the units are added; units beyond
+    the new meshes are removed. `names`, when given, has one name per new mesh."""
+    raise NotImplementedError
+
+
+def _settings_spans(package: Package) -> tuple[ET.Element, dict[ET.Element, _Span]] | None:
+    """model_settings.config parsed with the spans of its <object>, <part>, <metadata> and
+    <model_instance> elements (`_parse_spans`); None when the package has none."""
+    raise NotImplementedError
+
+
+def _part_records(settings: ET.Element, unit: _SwapUnit) -> list[ET.Element]:
+    """The <part> elements of model_settings.config that describe `unit`: the part whose `id` is
+    the unit's object id inside each <object> whose `id` is one of its parents (or, placed by a
+    build item directly, the <object> whose `id` is the unit's own)."""
+    raise NotImplementedError
+
+
+def _source_offset_edits(
+    settings: ET.Element, spans: Mapping[ET.Element, _Span], unit: _SwapUnit, center: Vec
+) -> list[_XmlEdit]:
+    """The edits that set the source_offset_x/y/z <metadata> of `unit`'s part records to `center`,
+    the new mesh's centre; none when they have no such records (a project whose slicer wrote
+    none keeps none)."""
+    raise NotImplementedError
+
+
+def _name_edits(
+    settings: ET.Element, spans: Mapping[ET.Element, _Span], unit: _SwapUnit, name: str
+) -> list[_XmlEdit]:
+    """The edits that name `unit` `name` in model_settings.config: the `name` <metadata> of its
+    part records, and of each parent <object> that holds no other part."""
+    raise NotImplementedError
+
+
+def _swap_edits(package: Package, unit: _SwapUnit, new: Mesh, name: str | None) -> tuple[_PackageEdits, SwapReport]:
+    """The edits that swap `new` into `unit` — its <mesh> replaced by `new` fitted to its first
+    placement (`fit_mesh`), its source_offset_* records set to `new`'s centre, and its name set
+    to `name` when given — and the unit's report. ThreeMFError when its copies are placed in ways
+    that differ by more than an XY shift (`_xy_equivalent`)."""
+    raise NotImplementedError
+
+
+def _remove_edits(package: Package, unit: _SwapUnit, keep: Sequence[_SwapUnit]) -> _PackageEdits:
+    """The edits that remove `unit` with all its copies: the build items and root <object>s that
+    place only it, its <component>s in parents that keep other parts, its <object> in its model
+    file — the file itself, with its rel, when no unit of `keep` lives there — and its
+    model_settings.config <object> or <part> blocks, plate <model_instance>s and <assemble_item>s."""
+    raise NotImplementedError
+
+
+class _Ids(NamedTuple):
+    """The fresh ids of one added object, unused anywhere in the package."""
+
+    file: str
+    """The new model file's zip entry name, 3D/Objects/object_K.model."""
+    child: str
+    """The mesh object's id in that file."""
+    parent: str
+    """The root-model parent object's id (the object the slicer lists)."""
+    identify: str
+    """The plate <model_instance>'s identify_id: one more than the largest one used."""
+
+
+def _fresh_ids(package: Package, count: int) -> list[_Ids]:
+    """`count` sets of ids for added objects, none used in the package nor by each other."""
+    raise NotImplementedError
+
+
+def _add_edits(
+    package: Package, template: _SwapUnit, new: Mesh, ids: _Ids, xy: XY, name: str | None
+) -> tuple[_PackageEdits, SwapReport]:
+    """The edits that add `new` as an object cloned from `template` (the project's last unit),
+    with `ids`, its centre placed at `xy` on the bed and its lowest point at the template's
+    lowest world Z, keeping the template's rotation: a new model file (the template file's
+    header around `new`'s <mesh>) and its rel; a root <object> with its <component> and a build
+    <item> after the template's, with fresh p:UUIDs; a model_settings.config <object> block copied
+    from the template's (extruder and overrides kept; `name`; part id; identity matrix;
+    source_offset_* set to `new`'s centre), a <model_instance> on the template's plate, and an
+    <assemble_item> when the file has <assemble>. A plain 3MF gets only the root <object> and
+    <item>. The report has `added` set."""
+    raise NotImplementedError
+
+
+def _bed(package: Package) -> tuple[XY, XY]:
+    """The bed's (min, max) corners on the plate, from the `printable_area` setting of
+    project_settings.config; DEFAULT_BED when the package has none."""
+    raise NotImplementedError
+
+
+def _row_positions(placed: Sequence[tuple[Vec, Vec]], sizes: Sequence[Vec], gap: float) -> list[XY]:
+    """The centres of new objects of `sizes` in a row: each one's world bounding box to the right
+    of the previous one's (the last of `placed`, world (min, max) corners, for the first) by
+    `gap`, centred on its Y."""
+    raise NotImplementedError
+
+
+def _random_positions(
+    placed: Sequence[tuple[Vec, Vec]], sizes: Sequence[Vec], bed: tuple[XY, XY], gap: float, seed: int | None
+) -> list[XY] | None:
+    """Centres for new objects of `sizes`, drawn at random (from `seed`) on `bed` so that no
+    footprint leaves the bed nor comes within `gap` of another's or of `placed`'s; None when no
+    such spots are found in a bounded number of draws."""
+    raise NotImplementedError
+
+
+def _placements_for_added(
+    placed: Sequence[tuple[Vec, Vec]],
+    sizes: Sequence[Vec],
+    at: Sequence[XY | None] | None,
+    layout: Layout,
+    bed: tuple[XY, XY],
+    gap: float,
+    seed: int | None,
+) -> list[XY]:
+    """The centre on the bed of each added object of `sizes`: `at[i]` when given, else by
+    `layout` among the objects already `placed` (world (min, max) corners) and the ones `at`
+    places; "random" falls back to the row when it finds no spots."""
+    raise NotImplementedError
+
+
+def swap_meshes(
+    project: StrPath,
+    new: Sequence[Mesh],
+    *,
+    names: Sequence[str] | None = None,
+    at: Sequence[XY | None] | None = None,
+    layout: Layout = "row",
+    seed: int | None = None,
+    gap: float = 5.0,
+    scrub: bool = True,
+) -> MultiSwapReport:
+    """Swaps the meshes `new` into the mesh objects of the 3MF at `project` — a slicer project or
+    a plain one — and writes it in place, like swap_mesh does for one object. The match: a new
+    mesh whose name (`names`, one per mesh) is the name of exactly one object takes it; the rest
+    take the remaining objects by position, in build order (read_meshes' order). Each swapped
+    object is fitted to its own placement and gets its own source_offset_*; its settings
+    (extruder, overrides) are kept, and its name set to `names[i]` when given.
+
+    New meshes beyond the project's objects are added, each cloned from the last object (its
+    settings, rotation and plate), centred at `at[i]` when given, else placed by `layout` with
+    `gap` between objects (`seed` for "random"); the slicer can re-arrange them. Objects beyond
+    the new meshes are removed, with all their copies and records. Thumbnails are left as they
+    are. Unless `scrub` is False, absolute paths are cut to bare file names, like `scrub_paths`.
+    ThreeMFError, the file left untouched, when `new` is empty, `names` or `at` has the wrong
+    length, the 3MF has no mesh object, or an object's copies differ by more than an XY shift."""
+    raise NotImplementedError
+
+
 # ---------------------------------------------------------------- private paths
 
 
@@ -1108,3 +1300,13 @@ def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
         return _swap_package(dst, package, read_mesh(new_3mf))
     as_path(new_3mf).copy(as_path(dst), override=True)
     return None
+
+
+def put_3mfs(new_3mf: StrPath, dst: StrPath) -> MultiSwapReport | None:
+    """Writes the 3MF `new_3mf` to `dst`, like put_3mf but for several objects. When `dst` is an
+    existing slicer project, the meshes of `new_3mf` (read_meshes, with their names when it has
+    any) are swapped into it in place (swap_meshes: settings kept, objects added or removed to
+    match) and the MultiSwapReport is returned. Otherwise `dst` is replaced by a fresh copy of
+    `new_3mf`, its bytes verbatim, and None is returned. A `dst` that exists but isn't a zip is a
+    ThreeMFError, and is left untouched."""
+    raise NotImplementedError

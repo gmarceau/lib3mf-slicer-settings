@@ -5,11 +5,21 @@ implicit re-exports), not reachable only through their private-feeling modules."
 
 from __future__ import annotations
 
+import inspect
 import zipfile
 
 from plumbum.path.local import LocalPath
 
-from lib3mf_slicer_settings import MeshObject, MultiSwapReport, Section, SwapReport, read_project_objects
+from lib3mf_slicer_settings import (
+    MeshObject,
+    MultiSwapReport,
+    Section,
+    SwapReport,
+    put_3mfs,
+    read_meshes,
+    read_project_objects,
+    swap_meshes,
+)
 from lib3mf_slicer_settings.testing import box, creality_project
 from lib3mf_slicer_settings.threemf import Affine
 
@@ -62,3 +72,13 @@ def test_read_project_objects_types_as_list_of_mesh_object(tmp: LocalPath) -> No
     start, end = obj.mesh_span
     region = text[start:end]
     assert region.lstrip(" \t").startswith("<mesh>") and region.rstrip().endswith("</mesh>")
+
+
+def test_multi_object_functions_are_importable_from_the_root() -> None:
+    """read_meshes, swap_meshes and put_3mfs are named from the root, and swap_meshes takes the
+    keyword arguments its callers will pass: names, at, layout, seed, gap and scrub."""
+    assert callable(read_meshes) and callable(put_3mfs)
+    params = inspect.signature(swap_meshes).parameters
+    assert [p for p in params if params[p].kind is inspect.Parameter.KEYWORD_ONLY] == [
+        "names", "at", "layout", "seed", "gap", "scrub"
+    ]

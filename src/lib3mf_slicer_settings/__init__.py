@@ -15,10 +15,13 @@ from .threemf import (
     paint_color_code,
     private_paths,
     put_3mf,
+    put_3mfs,
     read_mesh,
+    read_meshes,
     read_project_objects,
     scrub_paths,
     swap_mesh,
+    swap_meshes,
 )
 
 __all__ = [
@@ -40,9 +43,12 @@ __all__ = [
     "paint_color_code",
     "private_paths",
     "put_3mf",
+    "put_3mfs",
     "read_mesh",
+    "read_meshes",
     "read_print_settings",
     "read_project_objects",
     "scrub_paths",
     "swap_mesh",
+    "swap_meshes",
 ]
