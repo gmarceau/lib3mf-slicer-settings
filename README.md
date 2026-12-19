@@ -99,7 +99,14 @@ print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
 
 `swap_mesh` (and `put_3mf` onto a slicer project) works on a project holding one mesh object,
 placed any number of times: every copy gets the new mesh. A project holding several mesh objects —
-a part cut in two in the slicer, or a part added — is refused, and left untouched. Per-triangle
+a part cut in two in the slicer, or a part added — is refused, and left untouched; use
+`swap_meshes` for those.
+
+`swap_meshes(project, [mesh, ...])` swaps one new mesh into each mesh object, in build order (the
+order the slicer's object list shows; `read_meshes` reads the meshes in that order). Each object is
+fitted to its own placement and gets its own `source_offset_*`; its name, extruder and other
+per-object settings are kept. It returns a `MultiSwapReport`, one `SwapReport` per object. For now
+the number of new meshes must match the number of objects. Per-triangle
 painting (supports, seams, colours) can't survive a new mesh; `SwapReport.dropped_paint` tells
 you when it was dropped.
 

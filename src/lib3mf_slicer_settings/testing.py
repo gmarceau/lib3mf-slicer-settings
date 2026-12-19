@@ -271,3 +271,160 @@ def binary_stl(path: StrPath, mesh: Mesh) -> None:
     for a, b, c in mesh.triangles:
         data += struct.pack("<12fH", 0, 0, 0, *mesh.vertices[a], *mesh.vertices[b], *mesh.vertices[c], 0)
     as_path(path).write(bytes(data), mode="wb")
+
+
+def _settings_object(object_id: int, part_id: int, name: str, extruder: int, part_lines: Iterable[str]) -> str:
+    """One <object> block of a Creality Print model_settings.config: the object's name and
+    extruder, and one normal part with its name and `part_lines` (more <metadata>)."""
+    lines = "".join(f"      {line}\n" for line in part_lines)
+    return (
+        f'  <object id="{object_id}">\n'
+        f'    <metadata key="name" value="{name}"/>\n'
+        f'    <metadata key="extruder" value="{extruder}"/>\n'
+        f'    <part id="{part_id}" subtype="normal_part">\n'
+        f'      <metadata key="name" value="{name}"/>\n'
+        f"{lines}"
+        "    </part>\n"
+        "  </object>\n"
+    )
+
+
+def _plate_and_assemble(object_ids: Iterable[int], transforms: Iterable[str]) -> str:
+    """The <plate> (one <model_instance> per object) and <assemble> blocks of a Creality Print
+    model_settings.config, for objects `object_ids` placed at `transforms`."""
+    ids, placed = list(object_ids), list(transforms)
+    instances = "".join(
+        "    <model_instance>\n"
+        f'      <metadata key="object_id" value="{oid}"/>\n'
+        '      <metadata key="instance_id" value="0"/>\n'
+        f'      <metadata key="identify_id" value="{800 + k}"/>\n'
+        "    </model_instance>\n"
+        for k, oid in enumerate(ids)
+    )
+    assemble = "".join(
+        f'   <assemble_item object_id="{oid}" instance_id="0" transform="{t}" offset="0 0 0" />\n'
+        for oid, t in zip(ids, placed)
+    )
+    return (
+        '  <plate>\n    <metadata key="plater_id" value="1"/>\n'
+        '    <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>\n'
+        f"{instances}  </plate>\n  <assemble>\n{assemble}  </assemble>\n"
+    )
+
+
+def named_project(
+    path: StrPath, parts: Iterable[tuple[Mesh, str, str]], *, item_order: Iterable[int] | None = None
+) -> None:
+    """A Creality Print-style project of several named objects. Part K (1-based) of `parts`, a
+    (mesh, transform, name), is object K of 3D/Objects/object_K.model (the mesh already centred),
+    placed by root object 100+K with a component and by a build item with `transform`. Its
+    model_settings.config block names it, gives it extruder K and source_offset_* (K, 2K, 3K), and
+    the plate and <assemble> list it. `item_order` (1-based part numbers) orders the build items;
+    by default they follow `parts`."""
+    meshes = list(parts)
+    resources, items, object_files, settings = "", {}, {}, ""
+    for k, (mesh, transform, name) in enumerate(meshes, start=1):
+        resources += (
+            f'  <object id="{100 + k}" type="model"><components><component p:path="/3D/Objects/object_{k}.model" '
+            f'objectid="{k}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
+        )
+        items[k] = f'<item objectid="{100 + k}" transform="{transform}" printable="1"/>'
+        object_files[f"3D/Objects/object_{k}.model"] = _object_model(mesh, str(k))
+        settings += _settings_object(
+            100 + k,
+            k,
+            name,
+            k,
+            [
+                '<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
+                f'<metadata key="source_file" value="{name}.stl"/>',
+                f'<metadata key="source_offset_x" value="{k}"/>',
+                f'<metadata key="source_offset_y" value="{2 * k}"/>',
+                f'<metadata key="source_offset_z" value="{3 * k}"/>',
+            ],
+        )
+    order = list(item_order) if item_order is not None else list(items)
+    settings += _plate_and_assemble([100 + k for k in order], [meshes[k - 1][1] for k in order])
+    write_zip(
+        path,
+        {
+            "_rels/.rels": RELS,
+            "3D/3dmodel.model": _root_model(resources, "".join(items[k] for k in order)),
+            **object_files,
+            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
+            "Metadata/model_settings.config": f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n{settings}</config>\n',
+            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
+        },
+    )
+
+
+PUFF_KIT_PLACEMENT = "1 0 0 0 1 0 0 0 1 121.827389 134.354939 16.875"
+"""Where puff_kit_project's build items place both its objects."""
+PUFF_KIT_COMPONENTS = ("1 0 0 0 1 0 0 0 1 38.8700991 0.122049809 -2.875", "1 0 0 0 1 0 0 0 1 -12.4966974 0 0")
+"""The component transforms of puff_kit_project's two objects: their meshes are off-centre."""
+PUFF_KIT_HEAD = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
+    'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+    'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" '
+    'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">\n'
+)
+
+
+def puff_kit_project(path: StrPath, first: Mesh, second: Mesh) -> None:
+    """A project laid out like a real Creality Print 7.3 kit of two parts cut from one model (the
+    steam puff kit): root objects 2 and 4, placing object 1 of 3D/Objects/object_2.model (`first`)
+    and object 3 of 3D/Objects/object_3.model (`second`) with components that shift them
+    (PUFF_KIT_COMPONENTS: their meshes are not centred), both build items at PUFF_KIT_PLACEMENT.
+    Its model_settings.config lists object 4 before object 2 (not build order), names both alike,
+    and has no source_offset_* records; it has a 3D/_rels rels file and p:UUIDs."""
+
+    def object_file(mesh: Mesh, oid: int) -> str:
+        verts = "".join(f'     <vertex x="{x}" y="{y}" z="{z}"/>\n' for x, y, z in mesh.vertices)
+        tris = "".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"/>\n' for a, b, c in mesh.triangles)
+        return (
+            PUFF_KIT_HEAD + ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n'
+            f'  <object id="{oid}" p:UUID="000{oid}0000-81cb-4c03-9d28-80fed5dfa1dc" type="model">\n'
+            f"   <mesh>\n    <vertices>\n{verts}    </vertices>\n    <triangles>\n{tris}    </triangles>\n   </mesh>\n"
+            "  </object>\n </resources>\n <build/>\n</model>\n"
+        )
+
+    root = (
+        PUFF_KIT_HEAD + ' <metadata name="Application">Creality_Print V7.3.0.6157 Release</metadata>\n <resources>\n'
+        '  <object id="2" p:UUID="00000002-61cb-4c03-9d28-80fed5dfa1dc" type="model">\n   <components>\n'
+        '    <component p:path="/3D/Objects/object_2.model" objectid="1" p:UUID="00020000-b206-40ff-9872-83e8017abed1" '
+        f'transform="{PUFF_KIT_COMPONENTS[0]}"/>\n   </components>\n  </object>\n'
+        '  <object id="4" p:UUID="00000003-61cb-4c03-9d28-80fed5dfa1dc" type="model">\n   <components>\n'
+        '    <component p:path="/3D/Objects/object_3.model" objectid="3" p:UUID="00030000-b206-40ff-9872-83e8017abed1" '
+        f'transform="{PUFF_KIT_COMPONENTS[1]}"/>\n   </components>\n  </object>\n </resources>\n'
+        ' <build p:UUID="2c7c17d8-22b5-4d84-8835-1976022ea369">\n'
+        f'  <item objectid="2" p:UUID="00000002-b1ec-4553-aec9-835e5b724bb4" transform="{PUFF_KIT_PLACEMENT}" printable="1"/>\n'
+        f'  <item objectid="4" p:UUID="00000004-b1ec-4553-aec9-835e5b724bb4" transform="{PUFF_KIT_PLACEMENT}" printable="1"/>\n'
+        " </build>\n</model>\n"
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+        ' <Relationship Target="/3D/Objects/object_2.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+        ' <Relationship Target="/3D/Objects/object_3.model" Id="rel-2" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+        "</Relationships>"
+    )
+    settings = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
+        + _settings_object(4, 3, "k2_steam_puff_kit", 2, ['<metadata key="matrix" value="1 0 0 -12.4966974 0 1 0 0 0 0 1 0 0 0 0 1"/>'])
+        + _settings_object(2, 1, "k2_steam_puff_kit", 2, ['<metadata key="matrix" value="1 0 0 38.8700991 0 1 0 0.122049809 0 0 1 -2.875 0 0 0 1"/>'])
+        + _plate_and_assemble([2, 4], ["1 0 0 0 1 0 0 0 1 130 130 13"] * 2)
+        + "</config>\n"
+    )
+    write_zip(
+        path,
+        {
+            "_rels/.rels": RELS,
+            "3D/3dmodel.model": root,
+            "3D/_rels/3dmodel.model.rels": rels,
+            "3D/Objects/object_2.model": object_file(first, 1),
+            "3D/Objects/object_3.model": object_file(second, 3),
+            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
+            "Metadata/model_settings.config": settings,
+            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
+        },
+    )

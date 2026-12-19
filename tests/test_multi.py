@@ -1,0 +1,341 @@
+"""Projects with several mesh objects: build order, read_meshes, swap_meshes N -> N by position,
+and the in-place XML edits the multi-object swap is made of."""
+
+from __future__ import annotations
+
+import math
+import re
+
+import pytest
+from plumbum.path.local import LocalPath
+
+from lib3mf_slicer_settings.common import ThreeMFError
+from lib3mf_slicer_settings.testing import (
+    MODEL_HEAD,
+    PUFF_KIT_PLACEMENT,
+    binary_stl,
+    box,
+    copies_project,
+    creality_project,
+    mesh_xml,
+    multi_item_project,
+    named_project,
+    plain_3mf,
+    plain_3mf_text,
+    puff_kit_project,
+)
+from lib3mf_slicer_settings.threemf import (
+    Mesh,
+    Vec,
+    _apply_edits,
+    _InsertAfter,
+    _parse_spans,
+    _Remove,
+    _Replace,
+    _SetAttribute,
+    read_meshes,
+    read_project_objects,
+    swap_mesh,
+    swap_meshes,
+)
+
+from .conftest import IDENTITY_AT, zip_entries
+
+
+def close(a: Vec, b: Vec, tol: float = 1e-6) -> bool:
+    return all(math.isclose(x, y, abs_tol=tol) for x, y in zip(a, b))
+
+
+def lowest_world_z(path: LocalPath) -> list[float]:
+    """The lowest world Z of each mesh object of the 3MF at `path`, in build order."""
+    return [min(o.world.apply(v)[2] for v in o.mesh.vertices) for o in read_project_objects(path)]
+
+
+def world_centres(path: LocalPath) -> list[Vec]:
+    """The world position of each mesh object's local bounding-box centre, in build order."""
+    return [o.world.apply(o.mesh.center()) for o in read_project_objects(path)]
+
+
+A, B = box((-1, -1, -1), (1, 1, 1)), box((-2, -3, -4), (2, 3, 4))
+TWO = [(A, IDENTITY_AT.format(x=100, y=100, z=1), "alpha"), (B, IDENTITY_AT.format(x=150, y=100, z=4), "beta")]
+
+
+# ---------------------------------------------------------------- build order, parents, names
+
+
+def test_read_project_objects_follows_the_build_items(tmp: LocalPath) -> None:
+    """The order of the root model's <item>s, not of the model files or of the <object>s."""
+    path = tmp / "items.3mf"
+    plain_3mf_text(
+        path,
+        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2")
+        + ' </resources>\n <build><item objectid="2"/><item objectid="1"/></build>\n</model>\n',
+    )
+    assert [o.id for o in read_project_objects(path)] == ["2", "1"]
+
+    named = tmp / "named.3mf"
+    named_project(named, TWO, item_order=[2, 1])
+    assert [o.file for o in read_project_objects(named)] == ["3D/Objects/object_2.model", "3D/Objects/object_1.model"]
+
+
+def test_read_project_objects_follows_the_components_inside_a_parent(tmp: LocalPath) -> None:
+    path = tmp / "components.3mf"
+    parent = (
+        '  <object id="9" type="model"><components><component objectid="2"/><component objectid="1"/>'
+        "</components></object>\n"
+    )
+    plain_3mf_text(
+        path,
+        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2") + parent
+        + ' </resources>\n <build><item objectid="9"/></build>\n</model>\n',
+    )
+    objects = read_project_objects(path)
+    assert [o.id for o in objects] == ["2", "1"]
+    assert [o.parent for o in objects] == ["9", "9"]
+
+
+def test_mesh_objects_carry_their_parent_and_name(tmp: LocalPath) -> None:
+    path = tmp / "named.3mf"
+    named_project(path, TWO)
+    objects = read_project_objects(path)
+    assert [(o.parent, o.name) for o in objects] == [("101", "alpha"), ("102", "beta")]
+
+
+def test_names_fall_back_to_the_object_attribute(tmp: LocalPath) -> None:
+    path = tmp / "plain.3mf"
+    plain_3mf_text(
+        path,
+        MODEL_HEAD + mesh_xml(A, "1").replace('id="1"', 'id="1" name="cube"') + mesh_xml(B, "2")
+        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
+    )
+    assert [(o.parent, o.name) for o in read_project_objects(path)] == [(None, "cube"), (None, None)]
+
+
+def test_read_meshes_in_build_order(tmp: LocalPath) -> None:
+    path = tmp / "named.3mf"
+    named_project(path, TWO, item_order=[2, 1])
+    assert read_meshes(path) == [B, A]
+
+    copies = tmp / "copies.3mf"
+    copies_project(copies, A, [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=1)])
+    assert read_meshes(copies) == [A]  # copies of one mesh object give one mesh
+
+    stl = tmp / "part.stl"
+    binary_stl(stl, A)
+    assert [m.size() for m in read_meshes(stl)] == [(2, 2, 2)]
+    with pytest.raises(ThreeMFError, match="not an .stl or .3mf"):
+        read_meshes(tmp / "part.obj")
+
+
+# ---------------------------------------------------------------- swap_meshes, N -> N
+
+
+def _offsets(settings: str) -> list[tuple[str, str]]:
+    return re.findall(r'key="source_offset_([xyz])" value="([^"]*)"', settings)
+
+
+def test_swap_meshes_two_by_position_keeps_everything_but_the_meshes(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    before = zip_entries(project)
+    lowest_before, centres_before = lowest_world_z(project), world_centres(project)
+    new = [box((0, 0, 0), (10, 20, 30)), box((5, 5, 5), (7, 9, 11))]
+
+    report = swap_meshes(project, new)
+
+    after = zip_entries(project)
+    assert list(after) == list(before)
+    for name in ("3D/3dmodel.model", "Metadata/project_settings.config", "Metadata/plate_1.png", "_rels/.rels"):
+        assert after[name] == before[name], name
+    assert [(r.objects, r.name, r.added) for r in report.objects] == [(1, "alpha", False), (1, "beta", False)]
+    assert [r.new_size for r in report.objects] == [(10, 20, 30), (2, 4, 6)]
+    assert (report.added, report.removed) == (0, 0)
+
+    # each object its own mesh, fitted to its own placement: same centre in XY, same lowest Z
+    assert [m.size() for m in read_meshes(project)] == [(10, 20, 30), (2, 4, 6)]
+    assert lowest_world_z(project) == pytest.approx(lowest_before)
+    assert [x for c in world_centres(project) for x in c[:2]] == pytest.approx([x for c in centres_before for x in c[:2]])
+
+    # model_settings.config: each object's source_offset_* set to its own new mesh's centre, and
+    # nothing else changed (names, extruders, plate, assemble)
+    settings = after["Metadata/model_settings.config"].decode()
+    assert _offsets(settings) == [("x", "5"), ("y", "10"), ("z", "15"), ("x", "6"), ("y", "7"), ("z", "8")]
+    strip = re.compile(r'(key="source_offset_[xyz]" value=")[^"]*"')
+    assert strip.sub(r"\1", settings) == strip.sub(r"\1", before["Metadata/model_settings.config"].decode())
+    assert [o.name for o in read_project_objects(project)] == ["alpha", "beta"]
+
+
+def test_swap_meshes_follows_build_order_not_file_order(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO, item_order=[2, 1])
+    report = swap_meshes(project, [box((0, 0, 0), (1, 1, 1)), box((0, 0, 0), (3, 3, 3))])
+    assert [r.name for r in report.objects] == ["beta", "alpha"]  # build order: beta's item first
+    assert [m.size() for m in read_meshes(project)] == [(1, 1, 1), (3, 3, 3)]
+    settings = zip_entries(project)["Metadata/model_settings.config"].decode()
+    assert _offsets(settings) == [("x", "1.5"), ("y", "1.5"), ("z", "1.5"), ("x", "0.5"), ("y", "0.5"), ("z", "0.5")]
+
+
+def test_swap_meshes_of_a_puff_kit(tmp: LocalPath) -> None:
+    """The real kit's layout: off-centre meshes placed by shifting components, model_settings in
+    another order than the build, no source_offset_* records."""
+    project = tmp / "kit.3mf"
+    puff_kit_project(project, box((-8, -9, -1), (8, 9, 6)), box((-35, -4, -11), (10, 4, 9)))
+    before = zip_entries(project)
+    lowest_before, centres_before = lowest_world_z(project), world_centres(project)
+    assert [o.parent for o in read_project_objects(project)] == ["2", "4"]
+    assert [o.name for o in read_project_objects(project)] == ["k2_steam_puff_kit"] * 2
+
+    report = swap_meshes(project, [box((0, 0, 0), (12, 12, 4)), box((0, 0, 0), (30, 6, 18))])
+
+    after = zip_entries(project)
+    assert report.objects[0].old_size == (16, 18, 7) and report.objects[1].old_size == (45, 8, 20)
+    for name in before:
+        if name not in ("3D/Objects/object_2.model", "3D/Objects/object_3.model"):
+            assert after[name] == before[name], name  # model_settings.config too: no offsets to set
+    assert [m.size() for m in read_meshes(project)] == [(12, 12, 4), (30, 6, 18)]
+    assert lowest_world_z(project) == pytest.approx(lowest_before)
+    assert [x for c in world_centres(project) for x in c[:2]] == pytest.approx([x for c in centres_before for x in c[:2]])
+    assert PUFF_KIT_PLACEMENT in after["3D/3dmodel.model"].decode()
+    assert 'p:UUID="00010000-81cb-4c03-9d28-80fed5dfa1dc"' in after["3D/Objects/object_2.model"].decode()
+
+
+def test_swap_meshes_on_one_object_is_swap_mesh(tmp: LocalPath) -> None:
+    """swap_mesh is swap_meshes' code for one object: same bytes, same report."""
+    one, other = tmp / "one.3mf", tmp / "other.3mf"
+    for path in (one, other):
+        creality_project(path, [(box((-38, -18, -28), (38, 18, 28)), IDENTITY_AT.format(x=130, y=130, z=28))])
+    new = box((-71, -13.1, 0), (5, 24.25, 60))
+    single = swap_mesh(one, new)
+    multi = swap_meshes(other, [new])
+    assert zip_entries(one) == zip_entries(other)
+    assert multi.objects == (single,)
+
+
+def test_swap_meshes_keeps_copies_together(tmp: LocalPath) -> None:
+    project = tmp / "copies.3mf"
+    copies_project(project, A, [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=1)])
+    report = swap_meshes(project, [box((0, 0, 0), (3, 3, 3))])
+    assert [r.objects for r in report.objects] == [2]
+    assert lowest_world_z(project) == pytest.approx([0, 0])
+
+
+def test_swap_meshes_of_a_plain_3mf(tmp: LocalPath) -> None:
+    path = tmp / "plain.3mf"
+    plain_3mf_text(
+        path,
+        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2")
+        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
+    )
+    swap_meshes(path, [box((0, 0, 0), (4, 4, 4)), box((0, 0, 0), (6, 6, 6))])
+    assert [m.size() for m in read_meshes(path)] == [(4, 4, 4), (6, 6, 6)]
+    assert [m.center()[:2] for m in read_meshes(path)] == [A.center()[:2], B.center()[:2]]
+    assert lowest_world_z(path) == [-1, -4]  # each kept on its own old lowest Z
+
+
+def test_swap_mesh_on_two_objects_points_to_swap_meshes(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    before = zip_entries(project)
+    with pytest.raises(ThreeMFError, match=r"holds 2 mesh objects .* use read_meshes and swap_meshes"):
+        swap_mesh(project, box((0, 0, 0), (1, 1, 1)))
+    assert zip_entries(project) == before
+
+
+def test_swap_meshes_refusals_leave_the_file_untouched(tmp: LocalPath) -> None:
+    project = tmp / "stacked.3mf"
+    multi_item_project(project, A, [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=51)])
+    before = zip_entries(project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: .*differ by more than an XY shift"):
+        swap_meshes(project, [box((0, 0, 0), (3, 3, 3))])
+    with pytest.raises(ThreeMFError, match="no meshes to swap in"):
+        swap_meshes(project, [])
+    assert zip_entries(project) == before
+
+
+def test_swap_meshes_writes_each_objects_colours(tmp: LocalPath) -> None:
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    red, plain = box((0, 0, 0), (1, 1, 1)), box((0, 0, 0), (2, 2, 2))
+    red = Mesh(red.vertices, red.triangles, [3] * len(red.triangles))
+    swap_meshes(project, [red, plain])
+    colors = [m.colors for m in read_meshes(project)]
+    assert colors == [[3] * 12, None]
+
+
+def test_plain_3mf_one_object_through_swap_meshes(tmp: LocalPath) -> None:
+    path = tmp / "plain.3mf"
+    plain_3mf(path, A)
+    report = swap_meshes(path, [box((0, 0, 0), (3, 3, 3))])
+    assert report.objects[0].name is None and read_meshes(path)[0].size() == (3, 3, 3)
+
+
+# ---------------------------------------------------------------- spans and edits
+
+
+DOC = (
+    '<config>\n  <object id="1">\n    <metadata key="name" value="a"/>\n'
+    "    <part id='2'><metadata key=\"x\" value=\"1\"></metadata></part>\n  </object>\n</config>\n"
+).encode()
+
+
+def _spans(data: bytes) -> dict[str, tuple[int, int]]:
+    root, spans = _parse_spans(data, "doc", ("object", "metadata", "part"))
+    return {f"{e.tag}:{e.get('key') or e.get('id')}": span for e, span in spans.items()}
+
+
+def test_parse_spans_cover_indentation_and_end_tag() -> None:
+    spans = _spans(DOC)
+    start, end = spans["object:1"]
+    assert DOC[start:end].decode().startswith('  <object id="1">') and DOC[start:end].endswith(b"</object>")
+    start, end = spans["metadata:name"]
+    assert DOC[start:end] == b'    <metadata key="name" value="a"/>'
+    start, end = spans["metadata:x"]
+    assert DOC[start:end] == b'<metadata key="x" value="1"></metadata>'  # no indentation before it
+
+
+def test_parse_spans_rejects_bad_xml() -> None:
+    with pytest.raises(ThreeMFError, match="doc is not valid XML"):
+        _parse_spans(b"<config>", "doc", ("object",))
+
+
+def test_set_attribute_replaces_or_adds() -> None:
+    spans = _spans(DOC)
+    text = _apply_edits(
+        DOC,
+        [
+            _SetAttribute(spans["metadata:name"], "value", 'b&"c'),
+            _SetAttribute(spans["metadata:x"], "value", "2"),
+            _SetAttribute(spans["part:2"], "subtype", "normal_part"),
+        ],
+        "doc",
+    )
+    assert '<metadata key="name" value="b&amp;&quot;c"/>' in text
+    assert '<metadata key="x" value="2"></metadata>' in text
+    assert "<part id='2' subtype=\"normal_part\">" in text
+
+
+def test_remove_and_insert_after_keep_the_lines() -> None:
+    spans = _spans(DOC)
+    text = _apply_edits(
+        DOC,
+        [_Remove(spans["metadata:name"]), _InsertAfter(spans["object:1"], '<object id="3"/>')],
+        "doc",
+    )
+    assert text == (
+        '<config>\n  <object id="1">\n'
+        "    <part id='2'><metadata key=\"x\" value=\"1\"></metadata></part>\n  </object>\n"
+        '  <object id="3"/>\n</config>\n'
+    )
+
+
+def test_edits_after_non_ascii_text_land_in_place() -> None:
+    data = '<config>\n  <object id="é"/>\n  <metadata key="k" value="1"/>\n</config>\n'.encode()
+    _, spans = _parse_spans(data, "doc", ("metadata",))
+    (span,) = spans.values()
+    assert _apply_edits(data, [_Replace(span, "  <x/>")], "doc") == '<config>\n  <object id="é"/>\n  <x/>\n</config>\n'
+
+
+def test_overlapping_edits_are_refused() -> None:
+    spans = _spans(DOC)
+    with pytest.raises(ThreeMFError, match="two edits of doc overlap"):
+        _apply_edits(DOC, [_Remove(spans["object:1"]), _SetAttribute(spans["metadata:name"], "value", "z")], "doc")
