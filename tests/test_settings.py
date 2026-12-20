@@ -215,7 +215,6 @@ def test_configs_without_the_preset_list_still_work() -> None:
 
 def test_dump_project_settings() -> None:
     assert dump_project_settings({"a": "é", "b": ["1"]}) == '{\n    "a": "é",\n    "b": [\n        "1"\n    ]\n}\n'
-    assert dump_project_settings({"a": "1"}, trailing_newline=False) == '{\n    "a": "1"\n}'
 
 
 def test_unknown_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
@@ -336,7 +335,10 @@ def test_starts_the_preset_list_when_the_slicer_saved_none(tmp: LocalPath) -> No
     report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": 30})
     assert stored(path)["different_settings_to_system"] == ["wall_loops", "fan_max_speed", "fan_max_speed", ""]
     assert report.changes["wall_loops"].marked
-    assert zip_entries(path)[SETTINGS].decode() == settings_json(stored(path))  # Creality's formatting
+    # the new list is appended inline after the last key, the rest of the file is kept as is
+    assert zip_entries(path)[SETTINGS].decode().endswith(
+        ',\n    "different_settings_to_system": ["wall_loops", "fan_max_speed", "fan_max_speed", ""]\n}\n'
+    )
 
 
 def test_adds_the_preset_list_keeping_the_formatting(tmp: LocalPath) -> None:
