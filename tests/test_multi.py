@@ -562,9 +562,9 @@ def test_swap_meshes_one_to_three_adds_objects_in_a_row(tmp: LocalPath) -> None:
 
     after = zip_entries(project)
     assert list(after) == [
-        "_rels/.rels", "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels", "3D/Objects/object_1.model",
-        "3D/Objects/object_103.model", "3D/Objects/object_105.model", "Metadata/project_settings.config",
-        "Metadata/model_settings.config", "Metadata/plate_1.png",
+        "[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels",
+        "3D/Objects/object_1.model", "3D/Objects/object_103.model", "3D/Objects/object_105.model",
+        "Metadata/project_settings.config", "Metadata/model_settings.config", "Metadata/plate_1.png",
     ]
     for name in ("Metadata/project_settings.config", "Metadata/plate_1.png", "_rels/.rels"):
         assert after[name] == before[name], name
@@ -616,7 +616,9 @@ def test_swap_meshes_added_objects_get_fresh_unique_ids(tmp: LocalPath) -> None:
     after = zip_entries(project)
     assert report.added == 3
     new_files = ["3D/Objects/object_6.model", "3D/Objects/object_8.model", "3D/Objects/object_10.model"]
-    assert list(after) == [*list(before)[:5], *new_files, *list(before)[5:]]
+    names = list(before)
+    last_file = names.index("3D/Objects/object_3.model") + 1
+    assert list(after) == [*names[:last_file], *new_files, *names[last_file:]]
     object_ids = [i for name, data in after.items() if name.endswith(".model") for i in re.findall(rb'<object id="(\d+)"', data)]
     assert len(object_ids) == len(set(object_ids)) == 10
     uuids = [u for name, data in after.items() if name.endswith(".model") for u in re.findall(rb'p:UUID="([^"]*)"', data)]

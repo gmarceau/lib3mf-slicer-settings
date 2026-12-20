@@ -1,5 +1,6 @@
 """Small fake 3MF files for tests: plain meshes (like OpenSCAD's) and slicer projects (like
-Creality Print / OrcaSlicer saves), plus box meshes and binary STLs."""
+Creality Print / OrcaSlicer saves), plus box meshes and binary STLs. tests/test_real_projects.py
+checks their entries and XML shapes against real Creality Print saves (tests/data)."""
 
 from __future__ import annotations
 
@@ -20,9 +21,21 @@ MODEL_HEAD = (
 )
 RELS = (
     '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
+    '<Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
     "</Relationships>"
 )
+_TYPES_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+_REL_TYPE = ' <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
+_MODEL_TYPE = ' <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
+CONTENT_TYPES = (
+    _TYPES_HEAD
+    + _REL_TYPE
+    + _MODEL_TYPE
+    + ' <Default Extension="png" ContentType="image/png"/>\n <Default Extension="gcode" ContentType="text/x.gcode"/>\n</Types>'
+)
+"""The [Content_Types].xml of a slicer project, as Creality Print 7.3 writes it."""
+PLAIN_CONTENT_TYPES = _TYPES_HEAD + _REL_TYPE + _MODEL_TYPE + "</Types>"
+"""The [Content_Types].xml of a plain 3MF, as OpenSCAD writes it: just the rels and model types."""
 
 
 def _model_rels(files: Iterable[str]) -> str:
@@ -114,28 +127,33 @@ def _object_model(mesh: Mesh, object_id: str, paint: bool = False) -> str:
     return MODEL_HEAD + mesh_xml(mesh, object_id, paint) + " </resources>\n <build/>\n</model>\n"
 
 
-def _model_settings(source_offset: Vec, source_file: str | None) -> str:
-    """The Metadata/model_settings.config text of the fake projects (object 101, one part)."""
+def _model_settings(
+    source_offset: Vec, source_file: str | None, records: Iterable[tuple[int, int]] = ((101, 1),)
+) -> str:
+    """The Metadata/model_settings.config text of the fake projects: an <object> for each (root
+    object id, part id) of `records` (by default object 101, part 1), with that one part
+    carrying the source_file (when given) and source_offset_* records."""
     ox, oy, oz = source_offset
     source = f'<metadata key="source_file" value="{source_file}"/>' if source_file is not None else ""
-    return (
-        '<?xml version="1.0" encoding="UTF-8"?>\n<config><object id="101"><part id="1">'
-        f'{source}<metadata key="source_offset_x" value="{ox}"/><metadata key="source_offset_y" value="{oy}"/>'
-        f'<metadata key="source_offset_z" value="{oz}"/></part></object></config>'
+    objects = "".join(
+        f'<object id="{oid}"><part id="{pid}">{source}'
+        f'<metadata key="source_offset_x" value="{ox}"/><metadata key="source_offset_y" value="{oy}"/>'
+        f'<metadata key="source_offset_z" value="{oz}"/></part></object>'
+        for oid, pid in records
     )
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<config>{objects}</config>'
 
 
 def plain_3mf(path: StrPath, mesh: Mesh) -> None:
     """Like OpenSCAD's output: one mesh object in the root model, no settings."""
-    model = MODEL_HEAD + mesh_xml(mesh) + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n'
-    write_zip(path, {"_rels/.rels": RELS, "3D/3dmodel.model": model})
+    plain_3mf_text(path, MODEL_HEAD + mesh_xml(mesh) + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
 
 
 def plain_3mf_text(path: StrPath, model: str) -> None:
     """A plain 3MF (one root model, no settings) whose root model is `model` verbatim: for the XML
     dialects real writers produce but this library never writes — single-quoted attributes,
     objects in other namespaces, no whitespace — which the splice must survive all the same."""
-    write_zip(path, {"_rels/.rels": RELS, "3D/3dmodel.model": model})
+    write_zip(path, {"[Content_Types].xml": PLAIN_CONTENT_TYPES, "_rels/.rels": RELS, "3D/3dmodel.model": model})
 
 
 def paint_color_3mf(path: StrPath, mesh: Mesh, codes: list[str | None]) -> None:
@@ -166,19 +184,39 @@ def compact_3mf(path: StrPath, mesh: Mesh) -> None:
     )
 
 
-def _shared_child_project(path: StrPath, mesh: Mesh, root: str) -> None:
-    """A Creality-style project: `mesh` as object 1 of 3D/Objects/object_1.model, `root` as its
-    root model, plus the settings files and a thumbnail."""
+def _write_project(
+    path: StrPath,
+    root: str,
+    object_files: dict[str, str],
+    model_settings: str,
+    project_settings: str | bytes = MINIMAL_SETTINGS_JSON,
+) -> None:
+    """Writes the zip of a slicer-style project, with the entries a Creality Print 7.3 save has
+    and the library reads: [Content_Types].xml, the package rels, the root model `root`, its rels
+    (one per file of `object_files`, the model files by name), those files, the two settings
+    files and a thumbnail."""
     write_zip(
         path,
         {
+            "[Content_Types].xml": CONTENT_TYPES,
             "_rels/.rels": RELS,
             "3D/3dmodel.model": root,
-            "3D/Objects/object_1.model": _object_model(mesh, "1"),
-            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
-            "Metadata/model_settings.config": _model_settings((0.0, 0.0, 0.0), None),
+            "3D/_rels/3dmodel.model.rels": _model_rels(object_files),
+            **object_files,
+            "Metadata/project_settings.config": project_settings,
+            "Metadata/model_settings.config": model_settings,
             "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
         },
+    )
+
+
+def _shared_child_project(path: StrPath, mesh: Mesh, root: str, parents: int = 1) -> None:
+    """A Creality-style project: `mesh` as object 1 of 3D/Objects/object_1.model, `root` as its
+    root model (with root objects 101 to 100+`parents`, each placing object 1), plus the settings
+    files and a thumbnail."""
+    records = [(100 + k, 1) for k in range(1, parents + 1)]
+    _write_project(
+        path, root, {"3D/Objects/object_1.model": _object_model(mesh, "1")}, _model_settings((0.0, 0.0, 0.0), None, records)
     )
 
 
@@ -192,7 +230,9 @@ def creality_project(
 ) -> None:
     """Like a Creality Print / Orca project: each mesh (already centred) in 3D/Objects/, placed by
     a component in the root model and a build item with `transform`, plus settings files
-    (`settings` is the content of Metadata/project_settings.config)."""
+    (`settings` is the content of Metadata/project_settings.config). Each root object has a
+    model_settings.config record of one part, with the `source_file` and `source_offset` records
+    of a part imported from a file."""
     meshes = list(objects)
     resources, items, object_files = "", "", {}
     for i, (mesh, transform) in enumerate(meshes, start=1):
@@ -203,16 +243,9 @@ def creality_project(
         )
         items += f'<item objectid="{parent}" transform="{transform}" printable="1"/>'
         object_files[f"3D/Objects/object_{i}.model"] = _object_model(mesh, str(i), paint)
-    write_zip(
-        path,
-        {
-            "_rels/.rels": RELS,
-            "3D/3dmodel.model": _root_model(resources, items),
-            **object_files,
-            "Metadata/project_settings.config": settings,
-            "Metadata/model_settings.config": _model_settings(source_offset, source_file),
-            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
-        },
+    records = [(100 + i, i) for i in range(1, len(meshes) + 1)]
+    _write_project(
+        path, _root_model(resources, items), object_files, _model_settings(source_offset, source_file, records), settings
     )
 
 
@@ -247,40 +280,38 @@ def copies_project(path: StrPath, mesh: Mesh, transforms: Iterable[str]) -> None
     """A Creality-style project with one shared mesh file (3D/Objects/object_1.model) and one
     parent object per transform in `transforms`, each placed by its own build item — the shape
     Creality Print writes for copies of one imported object."""
+    placed = list(transforms)
     resources, items = "", ""
-    for i, transform in enumerate(transforms, start=1):
+    for i, transform in enumerate(placed, start=1):
         parent = 100 + i
         resources += (
             f'  <object id="{parent}" type="model"><components><component p:path="/3D/Objects/object_1.model" '
             f'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
         )
         items += f'<item objectid="{parent}" transform="{transform}" printable="1"/>'
-    _shared_child_project(path, mesh, _root_model(resources, items))
+    _shared_child_project(path, mesh, _root_model(resources, items), parents=len(placed))
 
 
 def nested_components_project(path: StrPath, mesh: Mesh) -> None:
     """A project whose component file has <components> of its own: the root object places object 1
     of 3D/Objects/object_1.model, which places object 1 of 3D/Objects/object_2.model — a chain of
     components, which the library rejects."""
-    write_zip(
+    _write_project(
         path,
+        _root_model(
+            '  <object id="101" type="model"><components><component p:path="/3D/Objects/object_1.model" '
+            'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n',
+            '<item objectid="101" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>',
+        ),
         {
-            "_rels/.rels": RELS,
-            "3D/3dmodel.model": _root_model(
-                '  <object id="101" type="model"><components><component p:path="/3D/Objects/object_1.model" '
-                'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n',
-                '<item objectid="101" transform="1 0 0 0 1 0 0 0 1 0 0 0" printable="1"/>',
-            ),
             "3D/Objects/object_1.model": _root_model(
                 '  <object id="1" type="model"><components><component p:path="/3D/Objects/object_2.model" '
                 'objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n',
                 "",
             ),
             "3D/Objects/object_2.model": _object_model(mesh, "1"),
-            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
-            "Metadata/model_settings.config": _model_settings((0.0, 0.0, 0.0), None),
-            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
         },
+        _model_settings((0.0, 0.0, 0.0), None),
     )
 
 
@@ -364,17 +395,11 @@ def named_project(
         )
     order = list(item_order) if item_order is not None else list(items)
     settings += _plate_and_assemble([100 + k for k in order], [meshes[k - 1][1] for k in order])
-    write_zip(
+    _write_project(
         path,
-        {
-            "_rels/.rels": RELS,
-            "3D/3dmodel.model": _root_model(resources, "".join(items[k] for k in order)),
-            "3D/_rels/3dmodel.model.rels": _model_rels(object_files),
-            **object_files,
-            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
-            "Metadata/model_settings.config": f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n{settings}</config>\n',
-            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
-        },
+        _root_model(resources, "".join(items[k] for k in order)),
+        object_files,
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n{settings}</config>\n',
     )
 
 
@@ -413,17 +438,11 @@ def two_part_project(path: StrPath, first: Mesh, second: Mesh, placement: str = 
         '    <metadata key="name" value="pair"/>\n    <metadata key="extruder" value="1"/>\n'
         f"{parts}  </object>\n" + _plate_and_assemble([3], [placement]) + "</config>\n"
     )
-    write_zip(
+    _write_project(
         path,
-        {
-            "_rels/.rels": RELS,
-            "3D/3dmodel.model": _root_model(resources, f'<item objectid="3" transform="{placement}" printable="1"/>'),
-            "3D/_rels/3dmodel.model.rels": _model_rels(["3D/Objects/object_3.model"]),
-            "3D/Objects/object_3.model": child,
-            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
-            "Metadata/model_settings.config": settings,
-            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
-        },
+        _root_model(resources, f'<item objectid="3" transform="{placement}" printable="1"/>'),
+        {"3D/Objects/object_3.model": child},
+        settings,
     )
 
 
@@ -470,13 +489,6 @@ def puff_kit_project(path: StrPath, first: Mesh, second: Mesh) -> None:
         f'  <item objectid="4" p:UUID="00000004-b1ec-4553-aec9-835e5b724bb4" transform="{PUFF_KIT_PLACEMENT}" printable="1"/>\n'
         " </build>\n</model>\n"
     )
-    rels = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
-        ' <Relationship Target="/3D/Objects/object_2.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
-        ' <Relationship Target="/3D/Objects/object_3.model" Id="rel-2" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
-        "</Relationships>"
-    )
     settings = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
         + _settings_object(4, 3, "k2_steam_puff_kit", 2, ['<metadata key="matrix" value="1 0 0 -12.4966974 0 1 0 0 0 0 1 0 0 0 0 1"/>'])
@@ -484,16 +496,6 @@ def puff_kit_project(path: StrPath, first: Mesh, second: Mesh) -> None:
         + _plate_and_assemble([2, 4], ["1 0 0 0 1 0 0 0 1 130 130 13"] * 2)
         + "</config>\n"
     )
-    write_zip(
-        path,
-        {
-            "_rels/.rels": RELS,
-            "3D/3dmodel.model": root,
-            "3D/_rels/3dmodel.model.rels": rels,
-            "3D/Objects/object_2.model": object_file(first, 1),
-            "3D/Objects/object_3.model": object_file(second, 3),
-            "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
-            "Metadata/model_settings.config": settings,
-            "Metadata/plate_1.png": b"\x89PNG fake thumbnail",
-        },
+    _write_project(
+        path, root, {"3D/Objects/object_2.model": object_file(first, 1), "3D/Objects/object_3.model": object_file(second, 3)}, settings
     )
