@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from ._xmledit import PROD_NS, _entry, _parse_spans, _q, _Span, _xml
+from ._xmledit import PROD_NS, RELS_NS, _entry, _parse_spans, _q, _Span, _xml
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, PROJECT_SETTINGS, Package, read_package
 from .common import StrPath, ThreeMFError, as_path
 from .mesh import (
@@ -35,10 +35,17 @@ MODEL_RELS = "3D/_rels/3dmodel.model.rels"
 """The rels of the root model: one Relationship per model file its components reference."""
 
 
-def _parse_model(data: bytes, name: str) -> tuple[ET.Element, dict[ET.Element, tuple[int, int]]]:
-    """The model file `data` (entry `name`) as an element tree, plus the span of every `<mesh>`
-    element in `data`'s bytes (`_parse_spans`), keyed by the mesh's element."""
-    return _parse_spans(data, name, (_q("mesh"),))
+_Parsed = tuple[ET.Element, dict[ET.Element, _Span]]
+"""An XML file as an element tree, plus the spans of some of its elements (`_parse_spans`)."""
+
+_MODEL_TAGS = (_q("mesh"), _q("object"), _q("item"), _q("component"))
+"""The elements of a model file whose spans reading and swapping need."""
+
+
+def _parse_model(data: bytes, name: str) -> _Parsed:
+    """The model file `data` (entry `name`) with the spans of its <mesh>, <object>, <item> and
+    <component>s."""
+    return _parse_spans(data, name, _MODEL_TAGS)
 
 
 class _ParsedObject(NamedTuple):
@@ -170,6 +177,14 @@ class _ChildKey(NamedTuple):
     id: str
 
 
+def _component_key(component: ET.Element) -> _ChildKey:
+    """The object a root-model <component> references: its p:path (the root model when it has
+    none) and its objectid."""
+    return _ChildKey(
+        component.get(_q("path", PROD_NS), "/" + DEFAULT_ROOT_MODEL).lstrip("/"), component.get("objectid", "")
+    )
+
+
 class _Parent(NamedTuple):
     """The parent object that places a child with a component, the component's transform, and
     the component's position among its parent's."""
@@ -215,57 +230,76 @@ class MeshObject:
     else its <object>'s), else the `name` attribute of the mesh's <object>; None when none."""
 
 
-def _find_mesh_objects(
-    contents: Mapping[str, bytes],
-    root_parse: tuple[ET.Element, Mapping[ET.Element, _Span]] | None = None,
-    settings_names: Mapping[tuple[str, str | None], str] | None = None,
-) -> list[MeshObject]:
-    """The mesh objects of the 3MF `contents`, in build order: one per placement (a build item,
-    or a component of a placed parent), following components one level deep to the model files
-    they reference, each with the span of its <mesh> element in its file's bytes, its parent and
-    its name. Build order is the order of the root model's <item>s, then of the <component>s
-    inside each parent: the order the slicer's object list shows. The root model part is always
-    3D/3dmodel.model (the 3MF core spec mandates it), so _rels/.rels is never consulted; a build
-    item or component naming an object its model file doesn't have, or one that is neither a mesh
-    object nor a parent, is a ThreeMFError. The names come from model_settings.config when it can
-    be read (`_settings_names`). `root_parse` (the root model already parsed, its <mesh> spans
-    among its spans) and `settings_names` save swap_meshes a second parse (`_parse_project`)."""
-    root_name = DEFAULT_ROOT_MODEL
-    if root_parse is None:
-        root_parse = _parse_model(_entry(contents, root_name, "the root model"), root_name)
-    root, root_spans = root_parse
-    items: dict[str, list[tuple[int, Affine]]] = {}  # each root-model object id: its <item>s (index, transform)
-    for index, i in enumerate(root.iter(_q("item"))):
-        items.setdefault(i.get("objectid", ""), []).append((index, Affine.parse(i.get("transform"))))
-    parents: dict[_ChildKey, list[_Parent]] = {}  # one entry per <component> that references a child
-    parent_ids = {o.get("id", "") for o in root.iter(_q("object")) if o.find(_q("components")) is not None}
-    for obj in root.iter(_q("object")):
-        for index, comp in enumerate(obj.iter(_q("component"))):
-            child_file = comp.get(_q("path", PROD_NS), "/" + root_name).lstrip("/")
-            child_id = comp.get("objectid", "")
-            if child_file == root_name and child_id in parent_ids:
-                raise ThreeMFError(f"object {child_id} has <components>: components go only one level")
-            parents.setdefault(_ChildKey(child_file, child_id), []).append(
-                _Parent(obj.get("id", ""), Affine.parse(comp.get("transform")), index)
-            )
+@dataclass(frozen=True)
+class _RootGraph:
+    """How the root model places objects, worked out once: its objects by id (file order), its
+    build <item>s, each object's items, each parent's <component>s and each child's parents."""
 
-    wanted: dict[str, set[str]] = {root_name: set(items) | {c.id for c in parents if c.file == root_name}}
-    for child in parents:  # the object ids each referenced model file must provide
+    objects: dict[str, ET.Element]
+    items: list[ET.Element]
+    items_of: dict[str, list[int]]
+    """Each object id: the indices in `items` of the build items that place it."""
+    components: dict[str, list[tuple[ET.Element, _ChildKey]]]
+    """Each parent id: its <component>s, with the object each references."""
+    parents: dict[_ChildKey, list[_Parent]]
+    """Each referenced object: one entry per <component> that places it."""
+
+
+def _root_graph(root: ET.Element) -> _RootGraph:
+    """The `_RootGraph` of the root model `root`. ThreeMFError when a component references a
+    parent of the root model: components go only one level."""
+    objects = {o.get("id", ""): o for o in root.iter(_q("object"))}
+    items = list(root.iter(_q("item")))
+    items_of: dict[str, list[int]] = {}
+    for index, item in enumerate(items):
+        items_of.setdefault(item.get("objectid", ""), []).append(index)
+    parent_ids = {oid for oid, o in objects.items() if o.find(_q("components")) is not None}
+    components: dict[str, list[tuple[ET.Element, _ChildKey]]] = {}
+    parents: dict[_ChildKey, list[_Parent]] = {}
+    for oid, obj in objects.items():
+        for index, comp in enumerate(obj.iter(_q("component"))):
+            key = _component_key(comp)
+            if key.file == DEFAULT_ROOT_MODEL and key.id in parent_ids:
+                raise ThreeMFError(f"object {key.id} has <components>: components go only one level")
+            components.setdefault(oid, []).append((comp, key))
+            parents.setdefault(key, []).append(_Parent(oid, Affine.parse(comp.get("transform")), index))
+    return _RootGraph(objects, items, items_of, components, parents)
+
+
+def _parse_models(contents: Mapping[str, bytes]) -> tuple[dict[str, _Parsed], _RootGraph]:
+    """The root model and every model file its components reference, each parsed once
+    (`_parse_model`), by entry name, and the root model's graph. The root model part is always
+    3D/3dmodel.model (the 3MF core spec mandates it), so _rels/.rels is never consulted.
+    ThreeMFError when an entry is missing or not XML, or a referenced model file has <components>."""
+    root = _parse_model(_entry(contents, DEFAULT_ROOT_MODEL, "the root model"), DEFAULT_ROOT_MODEL)
+    graph = _root_graph(root[0])
+    models = {DEFAULT_ROOT_MODEL: root}
+    for name in sorted({key.file for key in graph.parents} - {DEFAULT_ROOT_MODEL}):
+        models[name] = _parse_model(_entry(contents, name, "a component of the root model"), name)
+        if next(models[name][0].iter(_q("components")), None) is not None:
+            raise ThreeMFError(f"{name} has <components>: components go only one level")
+    return models, graph
+
+
+def _find_mesh_objects(
+    models: Mapping[str, _Parsed], graph: _RootGraph, names: Mapping[tuple[str, str | None], str]
+) -> list[MeshObject]:
+    """The mesh objects of the parsed model files `models` (`_parse_models`), in build order: one
+    per placement (a build item, or a component of a placed parent), each with the span of its
+    <mesh> element in its file's bytes, its parent and its name (from `names`, model_settings.config's,
+    else its `name` attribute). Build order is the order of the root model's <item>s, then of the
+    <component>s inside each parent: the order the slicer's object list shows. A build item or
+    component naming an object its model file doesn't have, or one that is neither a mesh object
+    nor a parent, is a ThreeMFError."""
+    wanted: dict[str, set[str]] = {DEFAULT_ROOT_MODEL: set(graph.items_of)}
+    for child in graph.parents:  # the object ids each model file must provide
         wanted.setdefault(child.file, set()).add(child.id)
-    model_files = sorted({root_name, *(child.file for child in parents)})
-    if settings_names is None:
-        settings_names = _settings_names(contents)
     placed: list[tuple[tuple[int, int], MeshObject]] = []
-    for name in model_files:
-        if name == root_name:
-            model, spans = root, root_spans
-        else:
-            model, spans = _parse_model(_entry(contents, name, "a component of the root model"), name)
-            if next(model.iter(_q("components")), None) is not None:
-                raise ThreeMFError(f"{name} has <components>: components go only one level")
+    for name in sorted(models):
+        model, spans = models[name]
         for parsed in _mesh_objects(model, name, spans, wanted.get(name, set())):
-            for placement in _placements(parsed, name, root_name, items, parents):
-                shown = _shown_name(settings_names, placement.parent, parsed.id)
+            for placement in _placements(parsed, name, graph):
+                shown = _shown_name(names, placement.parent, parsed.id)
                 placed_obj = MeshObject(
                     name, parsed.id, parsed.mesh, parsed.painted, placement.world, parsed.mesh_span,
                     placement.parent, shown if shown is not None else parsed.name,
@@ -323,21 +357,19 @@ def _metadata(elem: ET.Element, key: str) -> str | None:
     return None
 
 
-def _placements(
-    parsed: _ParsedObject,
-    file: str,
-    root_name: str,
-    items: Mapping[str, list[tuple[int, Affine]]],
-    parents: Mapping[_ChildKey, list[_Parent]],
-) -> list[_Placement]:
+def _placements(parsed: _ParsedObject, file: str, graph: _RootGraph) -> list[_Placement]:
     """Every placement of the mesh object `parsed` of model file `file` on the plate: one per
     build item of the object itself (root model only), and one per build item of each parent that
     references it with a component. ThreeMFError when nothing places it."""
-    placements = [_Placement((i, -1), world, None) for i, world in items.get(parsed.id, [])] if file == root_name else []
-    for parent in parents.get(_ChildKey(file, parsed.id), []):
-        parent_items = items.get(parent.id, [])
+
+    def worlds(oid: str) -> list[tuple[int, Affine]]:
+        return [(i, Affine.parse(graph.items[i].get("transform"))) for i in graph.items_of.get(oid, [])]
+
+    placements = [_Placement((i, -1), world, None) for i, world in worlds(parsed.id)] if file == DEFAULT_ROOT_MODEL else []
+    for parent in graph.parents.get(_ChildKey(file, parsed.id), []):
+        parent_items = worlds(parent.id)
         if not parent_items:
-            raise ThreeMFError(f"object {parent.id} in {root_name} is not placed")
+            raise ThreeMFError(f"object {parent.id} in {DEFAULT_ROOT_MODEL} is not placed")
         placements += [_Placement((i, parent.position), parent.transform.then(item), parent.id) for i, item in parent_items]
     if not placements:
         raise ThreeMFError(f"object {parsed.id} in {file} is not placed")
@@ -359,7 +391,8 @@ def read_project_objects(path: StrPath) -> list[MeshObject]:
     is a ThreeMFError."""
     package = read_package(path)
     try:
-        return _find_mesh_objects(package.contents)
+        models, graph = _parse_models(package.contents)
+        return _find_mesh_objects(models, graph, _settings_names(package.contents))
     except ThreeMFError as e:
         raise ThreeMFError(f"{path}: {e}") from e
 
@@ -408,33 +441,40 @@ def _one_mesh_object(objects: list[MeshObject]) -> MeshObject:
     return objects[0]
 
 
-_ROOT_TAGS = (_q("mesh"), _q("object"), _q("item"), _q("component"))
-"""The elements of the root model whose spans the multi-object swap needs."""
-
-
 @dataclass(frozen=True)
 class _Project:
-    """A package parsed once for a swap: its root model and model_settings.config, each with the
-    spans of the elements the edits touch, and its mesh objects. Every step of swap_meshes reads
-    this instead of parsing the files again."""
+    """A package parsed once for a swap: each model file, the root model's graph,
+    model_settings.config and the root model's rels, each with the spans of the elements the
+    edits touch, and its mesh objects. Every step of swap_meshes reads this instead of parsing
+    the files again."""
 
     package: Package
-    root: tuple[ET.Element, dict[ET.Element, _Span]]
-    """The root model, with the spans of its <mesh>, <object>, <item> and <component>s."""
-    settings: tuple[ET.Element, dict[ET.Element, _Span]] | None
+    models: dict[str, _Parsed]
+    """The root model and each model file its components reference (`_parse_models`)."""
+    graph: _RootGraph
+    settings: _Parsed | None
     """model_settings.config, with the spans `_settings_spans` gives; None when there is none."""
+    rels: _Parsed | None
+    """3D/_rels/3dmodel.model.rels, with the spans of its <Relationship>s; None when there is none."""
     objects: list[MeshObject]
     """Its mesh objects, in build order (`_find_mesh_objects`)."""
+
+    @property
+    def root(self) -> _Parsed:
+        """The root model."""
+        return self.models[DEFAULT_ROOT_MODEL]
 
 
 def _parse_project(package: Package) -> _Project:
     """`package` parsed for a swap (`_Project`). ThreeMFError when the root model is missing or
     not XML, model_settings.config is not UTF-8 or not XML (the swap must rewrite it), or the
     mesh objects can't be read (`_find_mesh_objects`)."""
-    root = _parse_spans(_entry(package.contents, DEFAULT_ROOT_MODEL, "the root model"), DEFAULT_ROOT_MODEL, _ROOT_TAGS)
+    models, graph = _parse_models(package.contents)
     settings = _settings_spans(package)
     names = _names_in(settings[0]) if settings is not None else {}
-    return _Project(package, root, settings, _find_mesh_objects(package.contents, root, names))
+    rels = package.contents.get(MODEL_RELS)
+    rels_parse = _parse_spans(rels, MODEL_RELS, (_q("Relationship", RELS_NS),)) if rels is not None else None
+    return _Project(package, models, graph, settings, rels_parse, _find_mesh_objects(models, graph, names))
 
 
 @dataclass(frozen=True)

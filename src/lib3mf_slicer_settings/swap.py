@@ -328,10 +328,7 @@ def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> dict[str, list
             if m.get("key") == "name"
         ]
         return {MODEL_SETTINGS: named} if named else {}
-    if unit.file == DEFAULT_ROOT_MODEL:
-        model, model_spans = project.root
-    else:
-        model, model_spans = _parse_spans(project.package.contents[unit.file], unit.file, (_q("object"),))
+    model, model_spans = project.models[unit.file]
     obj = next(o for o in model.iter(_q("object")) if o.get("id") == unit.id)
     return {unit.file: [_SetAttribute(model_spans[obj], "name", name)]}
 
@@ -370,7 +367,8 @@ def _remove_edits(project: _Project, removed: Sequence[_SwapUnit], keep: Sequenc
     whole file (and its rel in 3D/_rels/3dmodel.model.rels) when no unit of `keep` lives there. In
     model_settings.config: the <object> block, plate <model_instance>s and <assemble_item>s of
     each root <object> that goes, and the <part> record of a removed unit whose parent stays."""
-    root, root_spans = project.root
+    root_spans = project.root[1]
+    graph = project.graph
     gone = {(u.file, u.id) for u in removed}
     kept_files = {u.file for u in keep}
     edits: dict[str, list[_XmlEdit]] = {}
@@ -378,37 +376,35 @@ def _remove_edits(project: _Project, removed: Sequence[_SwapUnit], keep: Sequenc
     def drop(entry: str, span: _Span) -> None:
         edits.setdefault(entry, []).append(_Remove(span))
 
-    objects = {o.get("id", ""): o for o in root.iter(_q("object"))}
     whole: dict[str, None] = {}  # the root <object>s that go whole, in order
     parts: set[tuple[str, str]] = set()  # (parent, part id): the part records of kept parents to remove
     for unit in removed:
         for parent in unit.parents:
-            components = list(objects[parent].iter(_q("component")))
-            keys = [(c.get(_q("path", PROD_NS), "").lstrip("/"), c.get("objectid", "")) for c in components]
-            if all(key in gone for key in keys):
+            components = graph.components[parent]
+            if all(key in gone for _, key in components):
                 whole[parent] = None
                 continue
-            for component, key in zip(components, keys):
+            for component, key in components:
                 if key == (unit.file, unit.id):
                     drop(DEFAULT_ROOT_MODEL, root_spans[component])
             parts.add((parent, unit.id))
     for oid in whole:
-        drop(DEFAULT_ROOT_MODEL, root_spans[objects[oid]])
-    for item in root.iter(_q("item")):
-        if item.get("objectid", "") in whole:
-            drop(DEFAULT_ROOT_MODEL, root_spans[item])
+        drop(DEFAULT_ROOT_MODEL, root_spans[graph.objects[oid]])
+        for index in graph.items_of.get(oid, []):
+            drop(DEFAULT_ROOT_MODEL, root_spans[graph.items[index]])
 
     files: dict[str, None] = {}  # the model files that go whole, in order
     for file in dict.fromkeys(u.file for u in removed):
         if file not in kept_files:
             files[file] = None
             continue
-        model, spans = _parse_spans(project.package.contents[file], file, (_q("object"),))
+        model, spans = project.models[file]
         for obj in model.iter(_q("object")):
             if (file, obj.get("id", "")) in gone:
                 drop(file, spans[obj])
     if files:
-        rel_root, rel_spans = _parse_spans(project.package.contents[MODEL_RELS], MODEL_RELS, (_q("Relationship", RELS_NS),))
+        assert project.rels is not None  # the slicer layout has one
+        rel_root, rel_spans = project.rels
         for rel in rel_root.iter(_q("Relationship", RELS_NS)):
             if rel.get("Target", "").lstrip("/") in files:
                 drop(MODEL_RELS, rel_spans[rel])
@@ -533,15 +529,14 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
     after the last one, when the template has them. A name with no settings record to hold it goes
     in the `name` attribute of the mesh <object>."""
     contents = project.package.contents
-    root, root_spans = project.root
+    root_spans = project.root[1]
+    graph = project.graph
     root_raw = contents[DEFAULT_ROOT_MODEL]
     last = template.placements[-1]
     root_id = last.parent
     assert root_id is not None  # the caller refuses a template placed directly
-    objects = list(root.iter(_q("object")))
-    by_id = {o.get("id", ""): o for o in objects}
-    items = list(root.iter(_q("item")))
-    template_item = [i for i in items if i.get("objectid", "") == root_id][-1]
+    last_object = list(graph.objects.values())[-1]
+    template_item = graph.items[graph.items_of[root_id][-1]]
     lowest = min(last.world.apply(v)[2] for v in template.mesh.vertices)
     linear = Affine((*last.world.m[:9], 0.0, 0.0, 0.0))
     root_prefix = _prefix(root_raw, PROD_NS)
@@ -549,7 +544,7 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
         raise ThreeMFError(f"{DEFAULT_ROOT_MODEL} declares no prefix for {PROD_NS}, needed for p:path")
 
     file_raw = contents[template.file]
-    model, model_spans = _parse_spans(file_raw, template.file, (_q("object"), _q("mesh")))
+    model, model_spans = project.models[template.file]
     file_objects = list(model.iter(_q("object")))
     template_obj = next(o for o in file_objects if o.get("id") == template.id)
     obj_span = model_spans[template_obj]
@@ -597,14 +592,15 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
         first, end = model_spans[file_objects[0]][0], model_spans[file_objects[-1]][1]
         head = file_raw[:first].decode("utf-8") + _indent(file_raw, obj_span)
         add[a.ids.file] = head + obj_text + file_raw[end:].decode("utf-8")
-        parent = by_id[root_id]
+        parent = graph.objects[root_id]
         ind = _indent(root_raw, root_spans[parent])
         uuid_attr = f' {root_prefix}:UUID="{uuid.uuid4()}"' if parent.get(_q("UUID", PROD_NS)) else ""
-        components = list(parent.iter(_q("component")))
-        comp_uuid = f' {root_prefix}:UUID="{uuid.uuid4()}"' if any(c.get(_q("UUID", PROD_NS)) for c in components) else ""
+        comp_uuid = (
+            f' {root_prefix}:UUID="{uuid.uuid4()}"' if any(c.get(_q("UUID", PROD_NS)) for c, _ in graph.components[root_id]) else ""
+        )
         edits.setdefault(DEFAULT_ROOT_MODEL, []).append(
             _InsertAfter(
-                root_spans[objects[-1]],
+                root_spans[last_object],
                 f'<object id="{a.ids.parent}"{uuid_attr} type="model">\n{ind} <components>\n'
                 f'{ind}  <component {root_prefix}:path="/{a.ids.file}" objectid="{a.ids.child}"{comp_uuid}'
                 f' transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
@@ -618,7 +614,7 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
             *_uuid_edit(template_item, element, root_prefix),
         ]
         edits.setdefault(DEFAULT_ROOT_MODEL, []).append(
-            _InsertAfter(root_spans[items[-1]], _apply_edits(element, item_edits, DEFAULT_ROOT_MODEL))
+            _InsertAfter(root_spans[graph.items[-1]], _apply_edits(element, item_edits, DEFAULT_ROOT_MODEL))
         )
 
         if project.settings is not None:
@@ -646,18 +642,19 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
         shown = a.name if a.name is not None else template.name
         reports.append(SwapReport(1, None, a.mesh.size(), False, shown, True))
 
-    _rel_edits(contents, ["/" + a.ids.file for a in added], edits)
+    _rel_edits(project, ["/" + a.ids.file for a in added], edits)
     return _PackageEdits(edits, add, []), reports
 
 
 _MODEL_REL_TYPE = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
 
 
-def _rel_edits(contents: Mapping[str, bytes], targets: Sequence[str], edits: dict[str, list[_XmlEdit]]) -> None:
+def _rel_edits(project: _Project, targets: Sequence[str], edits: dict[str, list[_XmlEdit]]) -> None:
     """Adds a rel for each of `targets` (new model files) to 3D/_rels/3dmodel.model.rels: a copy
     of its last <Relationship> with a fresh Id, after it."""
-    rels = contents[MODEL_RELS]
-    rel_root, rel_spans = _parse_spans(rels, MODEL_RELS, (_q("Relationship", RELS_NS),))
+    rels = project.package.contents[MODEL_RELS]
+    assert project.rels is not None  # the slicer layout has one
+    rel_root, rel_spans = project.rels
     existing = list(rel_root.iter(_q("Relationship", RELS_NS)))
     used = {r.get("Id", "") for r in existing}
     n = len(existing)
