@@ -23,6 +23,20 @@ RELS = (
     '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
     "</Relationships>"
 )
+
+
+def _model_rels(files: Iterable[str]) -> str:
+    """A 3D/_rels/3dmodel.model.rels with one rel (rel-1, rel-2, ...) per model file of `files`."""
+    lines = "".join(
+        f' <Relationship Target="/{f}" Id="rel-{k}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+        for k, f in enumerate(files, start=1)
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n{lines}</Relationships>'
+    )
+
+
 MINIMAL_SETTINGS_JSON = '{"layer_height": "0.2", "wall_loops": "5"}'
 
 
@@ -355,6 +369,7 @@ def named_project(
         {
             "_rels/.rels": RELS,
             "3D/3dmodel.model": _root_model(resources, "".join(items[k] for k in order)),
+            "3D/_rels/3dmodel.model.rels": _model_rels(object_files),
             **object_files,
             "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
             "Metadata/model_settings.config": f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n{settings}</config>\n',
@@ -403,6 +418,7 @@ def two_part_project(path: StrPath, first: Mesh, second: Mesh, placement: str = 
         {
             "_rels/.rels": RELS,
             "3D/3dmodel.model": _root_model(resources, f'<item objectid="3" transform="{placement}" printable="1"/>'),
+            "3D/_rels/3dmodel.model.rels": _model_rels(["3D/Objects/object_3.model"]),
             "3D/Objects/object_3.model": child,
             "Metadata/project_settings.config": MINIMAL_SETTINGS_JSON,
             "Metadata/model_settings.config": settings,

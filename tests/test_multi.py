@@ -489,31 +489,22 @@ def test_swap_meshes_removes_one_part_of_a_parent_that_keeps_another(tmp: LocalP
     assert [(o.parent, o.id, o.name) for o in read_project_objects(project)] == [("3", "1", "left")]
 
 
-def test_swap_meshes_removes_a_parent_with_all_its_parts_and_copies(tmp: LocalPath) -> None:
-    """Parent 9 places objects 2 and 3, and two build items copy it: both units go, so the parent
-    goes whole with both its items; what is left is the project of object 1 alone, swapped."""
-    project, alone = tmp / "plain.3mf", tmp / "alone.3mf"
-    parent = (
-        '  <object id="9" type="model"><components><component objectid="2"/>'
-        '<component objectid="3" transform="1 0 0 0 1 0 0 0 1 10 0 0"/></components></object>\n'
-    )
+def test_swap_meshes_adds_or_removes_only_in_the_slicer_layout(tmp: LocalPath) -> None:
+    """Meshes in the root model, or placed by build items directly: N for N swaps, but adding or
+    removing objects is refused, the file left untouched."""
+    project = tmp / "plain.3mf"
+    parent = '  <object id="9" type="model"><components><component objectid="2"/></components></object>\n'
     plain_3mf_text(
         project,
-        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2") + mesh_xml(C, "3") + parent
-        + ' </resources>\n <build><item objectid="1"/><item objectid="9"/>'
-        '<item objectid="9" transform="1 0 0 0 1 0 0 0 1 50 0 0"/></build>\n</model>\n',
+        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2") + parent
+        + ' </resources>\n <build><item objectid="1"/><item objectid="9"/></build>\n</model>\n',
     )
-    plain_3mf_text(
-        alone, MODEL_HEAD + mesh_xml(A, "1") + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n'
-    )
-    assert [o.id for o in read_project_objects(project)] == ["1", "2", "3", "2", "3"]
-    new = box((0, 0, 0), (4, 4, 4))
-
-    report = swap_meshes(project, [new])
-    swap_meshes(alone, [new])
-
-    assert report.removed == 2 and [r.objects for r in report.objects] == [1]
-    assert zip_entries(project) == zip_entries(alone)
+    before = project.read(mode="rb")
+    for count in (1, 3):
+        with pytest.raises(ThreeMFError, match="write the file afresh"):
+            swap_meshes(project, [A] * count)
+        assert project.read(mode="rb") == before
+    assert swap_meshes(project, [B, A]).added == 0
 
 
 def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> None:
@@ -526,6 +517,8 @@ def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> 
     root = root.replace("object_3.model", "object_2.model").replace('objectid="3"', 'objectid="2"')
     entries["3D/3dmodel.model"] = root
     del entries["3D/Objects/object_3.model"]
+    rels = zip_entries(project)["3D/_rels/3dmodel.model.rels"].decode()
+    entries["3D/_rels/3dmodel.model.rels"] = re.sub(r" <Relationship[^>]*object_3\.model[^>]*/>\n", "", rels)
     write_zip(project, entries)
     assert [(o.file, o.parent) for o in read_project_objects(project)] == [
         ("3D/Objects/object_1.model", "101"), ("3D/Objects/object_2.model", "102"), ("3D/Objects/object_2.model", "103")
@@ -535,7 +528,10 @@ def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> 
 
     after = zip_entries(project)
     assert report.removed == 1
-    assert [n for n in after if n.startswith("3D/")] == ["3D/3dmodel.model", "3D/Objects/object_1.model"]
+    assert [n for n in after if n.startswith("3D/")] == [
+        "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels", "3D/Objects/object_1.model"
+    ]
+    assert re.findall(r'Target="([^"]*)"', after["3D/_rels/3dmodel.model.rels"].decode()) == ["/3D/Objects/object_1.model"]
     settings = after["Metadata/model_settings.config"].decode()
     assert re.findall(r'<object id="(\d+)">', settings) == ["101"]
     assert re.findall(r'key="object_id" value="(\d+)"', settings) == ["101"]
@@ -579,9 +575,9 @@ def test_swap_meshes_one_to_three_adds_objects_in_a_row(tmp: LocalPath) -> None:
 
     after = zip_entries(project)
     assert list(after) == [
-        "_rels/.rels", "3D/3dmodel.model", "3D/Objects/object_1.model", "3D/Objects/object_103.model",
-        "3D/Objects/object_105.model", "Metadata/project_settings.config", "Metadata/model_settings.config",
-        "Metadata/plate_1.png", "3D/_rels/3dmodel.model.rels",
+        "_rels/.rels", "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels", "3D/Objects/object_1.model",
+        "3D/Objects/object_103.model", "3D/Objects/object_105.model", "Metadata/project_settings.config",
+        "Metadata/model_settings.config", "Metadata/plate_1.png",
     ]
     for name in ("Metadata/project_settings.config", "Metadata/plate_1.png", "_rels/.rels"):
         assert after[name] == before[name], name
@@ -612,7 +608,9 @@ def test_swap_meshes_one_to_three_adds_objects_in_a_row(tmp: LocalPath) -> None:
     assert [i for i, _ in items] == ["101", "103", "105"]
     assert re.findall(r'<assemble_item object_id="(\d+)" instance_id="0" transform="([^"]*)"', settings) == items
     rels = after["3D/_rels/3dmodel.model.rels"].decode()
-    assert re.findall(r'Target="([^"]*)"', rels) == ["/3D/Objects/object_103.model", "/3D/Objects/object_105.model"]
+    assert re.findall(r'Target="([^"]*)"', rels) == [
+        "/3D/Objects/object_1.model", "/3D/Objects/object_103.model", "/3D/Objects/object_105.model"
+    ]
 
     again = swap_meshes(project, [B, B, B])  # the result swaps like any project
     assert (again.added, again.removed) == (0, 0)
@@ -667,25 +665,6 @@ def test_swap_meshes_adds_one_part_of_a_two_part_parent(tmp: LocalPath) -> None:
     assert [(o.parent, o.id, o.name) for o in read_project_objects(project)] == [
         ("3", "1", "left"), ("3", "2", "right"), ("5", "4", "third")
     ]
-
-
-def test_swap_meshes_adds_objects_to_a_plain_3mf(tmp: LocalPath) -> None:
-    """No settings: only a mesh <object> and a build <item> each, named by their attribute."""
-    project = tmp / "plain.3mf"
-    plain_3mf(project, A)
-    before = zip_entries(project)
-
-    report = swap_meshes(project, [A, B, C], names=["a", "b", "c"])
-
-    after = zip_entries(project)
-    assert list(after) == list(before) and report.added == 2
-    root = after["3D/3dmodel.model"].decode()
-    assert re.findall(r'<object id="(\d+)"', root) == ["1", "2", "3"]
-    assert re.findall(r'<item objectid="(\d+)"', root) == ["1", "2", "3"]
-    assert [(o.id, o.name) for o in read_project_objects(project)] == [("1", "a"), ("2", "b"), ("3", "c")]
-    assert [m.size() for m in read_meshes(project)] == [A.size(), B.size(), C.size()]
-    boxes = _world_boxes(project)
-    assert _in_a_row(boxes) and [lo[2] for lo, _ in boxes] == pytest.approx([-1, -1, -1])
 
 
 # ---------------------------------------------------------------- swap_meshes, placing added objects
