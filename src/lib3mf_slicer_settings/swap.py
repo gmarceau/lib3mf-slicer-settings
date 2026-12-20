@@ -1,28 +1,23 @@
 """Swapping new meshes into a 3MF without losing its settings.
 
-A slicer project is edited in place, not rebuilt: `swap_mesh` replaces only the meshes of its
-object(s) — plus the `source_offset_*` records of model_settings.config, set to the new mesh's
-centre — leaving the print settings, the placement on the plate and the thumbnails byte for byte.
-3MF libraries (lib3mf, trimesh) drop the slicer metadata, so this edits the zip's entries in place:
-the model XML by splicing where its own parse found each mesh, the settings files by rewriting their records.
+A slicer project is edited in place, not rebuilt: `swap_mesh` and `swap_meshes` replace only the
+meshes of its objects — plus the `source_offset_*` records of model_settings.config, set to the
+new mesh's centre — leaving the print settings, the placement on the plate and the thumbnails byte
+for byte. 3MF libraries (lib3mf, trimesh) drop the slicer metadata, so this edits the zip's
+entries in place: the model XML by splicing where its own parse found each mesh, the settings
+files by rewriting their records.
 
 Creality/Orca/Bambu store each object's mesh centred on its bounding box, with the placement on
 the plate in separate transforms. The new mesh is centred the same way, and moved so that its
 lowest point stays at the same height (on the bed).
 
-`swap_mesh` handles one mesh object, placed any number of times; `swap_meshes` handles several,
-in build order (the order the slicer's object list shows). `swap_meshes` pairs
-each new mesh with an object — by name when the name picks out exactly one object, else by
-position — and fits each to its own placement, with its own `source_offset_*`; its name,
-extruder and per-object settings are kept. New meshes beyond the project's objects are added as
-new objects cloned from the last one (model file, rels, build item, model_settings.config
-records, plate instance), placed where the caller says, in a row, or at random spots on the bed;
-objects beyond the new meshes are removed with their copies and records. The outcome is a
-`MultiSwapReport`: one `SwapReport` per object, and the counts added and removed. Thumbnails and
-the bounding boxes of Metadata/plate_N.json are not redrawn: they stay as they were until the
-slicer saves the project again. `put_3mf` and `put_3mfs` install a generated 3MF at a path, with
-`swap_mesh` and `swap_meshes` when a slicer project is already there (`Swapped`), else as a
-fresh copy (`Copied`).
+`swap_mesh` handles one mesh object, placed any number of times; `swap_meshes` handles several, in
+build order (the order the slicer's object list shows): it pairs new meshes with objects by name
+or position, and adds or removes objects when the counts differ. Their docstrings give the rules.
+Thumbnails and the bounding boxes of Metadata/plate_N.json are not redrawn: they stay as they were
+until the slicer saves the project again. `put_3mf` and `put_3mfs` install a generated 3MF at a
+path, with `swap_mesh` and `swap_meshes` when a slicer project is already there (`Swapped`), else
+as a fresh copy (`Copied`).
 """
 
 from __future__ import annotations
@@ -767,31 +762,39 @@ def swap_meshes(
     gap: float = 5.0,
     scrub: bool = True,
 ) -> MultiSwapReport:
-    """Swaps the meshes `new` into the mesh objects of the 3MF at `project` — a slicer project or
-    a plain one — and writes it in place, like swap_mesh does for one object. The match: a new
-    mesh whose name (`names`, one per mesh) is the name of exactly one object, and of no other
-    new mesh, takes that object; the rest take the remaining objects by position, in build order
-    (read_meshes' order), so duplicate names fall back to position. Each swapped object is fitted
-    to its own placement and gets its own source_offset_*; its settings (extruder, overrides) are
-    kept, and its name set to `names[i]` when given (None keeps the object's name and matches
-    no object): in model_settings.config (its part's name, and its object's when the object
-    holds no other part), else in the `name` attribute of its <object>, where the slicer reads it
-    on a plain 3MF. The report lists the objects in build order.
+    """Swaps the meshes `new` into the mesh objects of the 3MF at `project` (a slicer project or a
+    plain 3MF) and writes it in place, like swap_mesh does for one object. The report lists the
+    objects in build order.
 
-    New meshes beyond the project's objects are added, each cloned from the last object (its
-    settings, rotation and plate), its centre at `at[i]` (x, y on the bed) when given — `at` has
-    one entry per new mesh, like `names`; entries of swapped meshes are ignored, None leaves the
-    mesh to `layout` — else placed by `layout` with `gap` between objects: "row" to the right of
-    the rightmost object, "random" at spots drawn from `seed` inside the bed (printable_area of
-    the project settings, else 256 x 256 mm) clear of every other object, or in the row when no
-    such spots are found. The slicer can re-arrange them. Objects beyond the new meshes are
-    removed, with all their copies and records. Adding or removing needs the slicer's layout
-    (each mesh in a model file of its own, placed by a parent); a plain 3MF only swaps N meshes
-    for N. Thumbnails are left as they are. Unless `scrub` is False, absolute paths are cut to
-    bare file names, like `scrub_paths`. ThreeMFError, the file left untouched, when `new` is
-    empty, `names` or `at` has the wrong length, `layout` is unknown, the 3MF has no mesh object,
-    an object's copies differ by more than an XY shift, or the counts differ in a 3MF not in the
-    slicer's layout."""
+    Match: a new mesh whose name (`names`, one per mesh) is the name of exactly one object, and of
+    no other new mesh, takes that object; the rest take the remaining objects by position, in
+    build order (read_meshes' order), so duplicate names fall back to position. Each swapped
+    object is fitted to its own placement and gets its own source_offset_*; its settings
+    (extruder, overrides) are kept. Its name is set to `names[i]` when given (None keeps the
+    object's name and matches no object): in model_settings.config (its part's name, and its
+    object's when the object holds no other part), else in the `name` attribute of its <object>,
+    where the slicer reads it on a plain 3MF.
+
+    Added: new meshes beyond the project's objects become objects cloned from the last one (its
+    settings, rotation and plate). Each has its centre at `at[i]` (x, y on the bed) when given
+    (`at` has one entry per new mesh, like `names`; entries of swapped meshes are ignored; None
+    leaves the mesh to `layout`), else it is placed by `layout` with `gap` between objects: "row"
+    to the right of the rightmost object, "random" at spots drawn from `seed` inside the bed
+    (printable_area of the project settings, else 256 x 256 mm) clear of every other object, or
+    in the row when no such spots are found. The slicer can re-arrange them.
+
+    Removed: objects beyond the new meshes, with all their copies and records. Adding or removing
+    needs the slicer's layout (each mesh in a model file of its own, placed by a parent); a plain
+    3MF only swaps N meshes for N.
+
+    Thumbnails are left as they are. Unless `scrub` is False, absolute paths are cut to bare file
+    names, like `scrub_paths`.
+
+    Raises ThreeMFError, the file left untouched, when:
+    - `new` is empty, `names` or `at` has the wrong length, or `layout` is unknown;
+    - the 3MF has no mesh object, or an object's copies differ by more than an XY shift;
+    - the counts differ in a 3MF not in the slicer's layout;
+    - the result would have broken references."""
     if not new:
         raise ThreeMFError(f"{project}: no meshes to swap in")
     if names is not None and len(names) != len(new):

@@ -2,9 +2,9 @@
 
 Slicers record absolute local paths: `source_file` in Metadata/model_settings.config, and more in
 the package's other text entries (a PrusaSlicer Slic3r_PE.config, a custom note). Those paths
-name local folders and must not be published, so `scrub_paths` (and `swap_mesh`, unless
-`scrub=False`) cuts them down to the bare file name wherever they sit — in the same entries
-`private_paths` scans.
+name local folders and must not be published, so `scrub_paths` cuts them down to the bare file
+name wherever they sit — in the same entries `private_paths` scans. So do `swap_mesh` and
+`swap_meshes` (hence `put_3mf` and `put_3mfs` when they swap), unless `scrub=False`.
 """
 
 from __future__ import annotations

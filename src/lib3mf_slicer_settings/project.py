@@ -354,18 +354,14 @@ def _placements(parsed: _ParsedObject, file: str, graph: _RootGraph) -> list[_Pl
 
 
 def read_project_objects(path: StrPath) -> list[MeshObject]:
-    """The mesh objects of the 3MF at `path` (a plain one or a slicer project), in build order
-    (the order of the root model's build items, then of the components inside each parent: the
-    slicer's object list), following the components to the model files they reference: one
-    object per placement — one per build item of an object, and one per component of a placed
-    parent, so copies of one mesh each count — each with its mesh in local coordinates, the
-    transform that places it on the plate, the span of its <mesh> element in its file's bytes,
-    the id of the parent that places it (None for a build item) and its name as the slicer shows
-    it. The names come from model_settings.config; one that is not UTF-8 or not XML gives none
-    (the objects are still read). A 3MF with malformed model XML, that names a missing
-    entry, whose components go more than one level deep, that has an object no build item places,
-    or that names an object a model file doesn't have, or one with neither a mesh nor components,
-    is a ThreeMFError."""
+    """The mesh objects of the 3MF at `path` (a plain 3MF or a slicer project), one per placement,
+    in build order: the root model's build items, then the components inside each parent, as the
+    slicer's object list shows them (see MeshObject). Names come from model_settings.config; one
+    that is not UTF-8 or not XML gives none, and the objects are still read.
+
+    Raises ThreeMFError when the model XML is malformed, a build item or component names a missing
+    entry or object, components go more than one level deep, an object is placed by no build
+    item, or an object has neither a mesh nor components."""
     package = read_package(path)
     with _named(path):
         models, graph = _parse_models(package.contents)

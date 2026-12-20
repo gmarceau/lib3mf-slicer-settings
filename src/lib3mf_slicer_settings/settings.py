@@ -354,18 +354,19 @@ def _added_members(
 
 
 def apply_print_settings(project: StrPath, settings: Mapping[str, SettingValue]) -> SettingsReport:
-    """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "layer_height": 0.2}. Keys
-    must already be in the project (a typo is a ThreeMFError with a hint); the RESERVED_KEYS preset
-    links are refused. A single value for a per-extruder/filament list fills every entry. The
-    section a changed key is marked in comes from sections.py's table: the built-in baseline, plus
-    the installed slicer's profiles read at first use when it can be found (LIB3MF_PROFILES
-    points elsewhere; cached in ~/Library/Caches on macOS until they change); a key neither knows is
-    still set, unmarked. Untouched
-    bytes are kept: the other entries of the 3MF are written back unchanged, and inside the
-    settings only the changed values are swapped in. Nothing is written when nothing changes, and
-    a bad key, a bad value shape (list where one value is due, wrong length, empty list in the
-    project) or a non-slicer project is a ThreeMFError, also without writing; every error message
-    carries the project's path."""
+    """Sets print settings in a slicer project, e.g. {"wall_loops": 5, "layer_height": 0.2}, writes
+    the file in place and returns what changed.
+
+    Keys must already be in the project (a typo is a ThreeMFError with a hint); the RESERVED_KEYS
+    preset links are refused. A single value for a per-extruder/filament list fills every entry.
+    Each changed key is marked in its section, from the table in sections.py (see its docstring);
+    a key that table doesn't know is still set, unmarked. Only the changed values are swapped
+    into the settings; the other entries of the 3MF are written back unchanged. Nothing is
+    written when nothing changes.
+
+    Raises ThreeMFError, nothing written and the project's path in the message, when a key is
+    missing from the project or reserved, a value has the wrong shape (a list where one value is
+    due, the wrong length, an empty list in the project), or the project is not a slicer project."""
     package = read_package(project)
     parsed = _parse(package, project)
     with _named(project):

@@ -1,4 +1,5 @@
-"""Read a 3MF (a zip) whole, and write it back with some entries replaced and every other byte kept."""
+"""Read a 3MF (a zip) whole, and write it back with entries replaced, added or removed; every other
+entry keeps its content, place, compression and date."""
 
 from __future__ import annotations
 
@@ -20,8 +21,11 @@ class Package:
     """The entries of a zip, in order, with their bytes."""
 
     infos: list[zipfile.ZipInfo]
+    """Each entry's name, compression and date, in zip order."""
     contents: dict[str, bytes]
+    """Each entry's bytes, by entry name."""
     comment: bytes = b""
+    """The zip's comment."""
 
     def text(self, name: str) -> str | None:
         """Entry `name` decoded as UTF-8, or None if there is no such entry. ThreeMFError when it
@@ -57,14 +61,18 @@ def write_package(
     remove: Iterable[str] = (),
 ) -> None:
     """Writes `package` to `path` (which must exist), with the same entries in the same order,
-    the text of those in `replace` swapped in and those in `remove` left out. Each entry of `add`
-    is inserted after the last entry of its folder (after the one `add` put there before it, in
-    `add`'s order), with that entry's compression and date; an entry whose folder has none goes
-    at the end, deflated. Keeps the zip comment and the file mode of `path`; goes through a unique
-    temp file next to it, removed on error. A `replace` or `remove` key matching no entry, a key
-    both replaced and removed, an `add` key naming an entry the package already has, or an entry
-    of `package` with no content, is a ThreeMFError naming the bad keys, raised before anything is
-    written — a mismatched name can't silently drop a requested change."""
+    the text of those in `replace` swapped in, those in `remove` left out and those in `add`
+    inserted. Keeps the zip comment and the file mode of `path`; goes through a unique temp file
+    next to it, removed on error.
+
+    Each entry of `add` goes after the last entry of its folder (after the one `add` put there
+    before it, in `add`'s order), with that entry's compression and date; an entry whose folder
+    has none goes at the end, deflated.
+
+    Raises ThreeMFError naming the bad keys, before anything is written (a mismatched name can't
+    silently drop a requested change), when a `replace` or `remove` key matches no entry, a key is
+    both replaced and removed, an `add` key names an entry the package already has, or an entry of
+    `package` has no content."""
     dest = as_path(path)
     entry_names = {info.filename for info in package.infos}
     unmatched = sorted(set(replace) - entry_names)
