@@ -17,7 +17,7 @@ DOC = (
 
 
 def _spans(data: bytes) -> dict[str, _Span]:
-    root, spans = _parse_spans(data, "doc", ("object", "metadata", "part"))
+    spans = _parse_spans(data, "doc", ("object", "metadata", "part")).spans
     return {f"{e.tag}:{e.get('key') or e.get('id')}": span for e, span in spans.items()}
 
 
@@ -68,7 +68,7 @@ def test_remove_and_insert_after_keep_the_lines() -> None:
 
 def test_edits_after_non_ascii_text_land_in_place() -> None:
     data = '<config>\n  <object id="é"/>\n  <metadata key="k" value="1"/>\n</config>\n'.encode()
-    _, spans = _parse_spans(data, "doc", ("metadata",))
+    spans = _parse_spans(data, "doc", ("metadata",)).spans
     (span,) = spans.values()
     assert _apply_edits(data, [_Replace(span, "<x/>")], "doc") == '<config>\n  <object id="é"/>\n  <x/>\n</config>\n'
 
@@ -95,7 +95,7 @@ SIBLINGS = b'<model><build><item objectid="1"/><item objectid="2"/></build></mod
 def test_insertion_before_an_edit_of_the_next_sibling_at_the_same_byte(kind: str, expected: str) -> None:
     """Siblings with no whitespace between them: the insertion after the first ends where the
     second's edit starts. The insertion comes first, and the edit is applied whole."""
-    _, spans = _parse_spans(SIBLINGS, "doc", ("item",))
+    spans = _parse_spans(SIBLINGS, "doc", ("item",)).spans
     first, second = sorted(spans.values())
     assert first.end == second.indent_start == second.tag_start
     insert = _InsertAfter(first, '<item objectid="3"/>')

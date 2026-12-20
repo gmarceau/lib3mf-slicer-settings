@@ -633,6 +633,38 @@ def test_swap_meshes_added_objects_get_fresh_unique_ids(tmp: LocalPath) -> None:
     assert _in_a_row(boxes[2:]) and math.isclose(boxes[2][0][0], max(boxes[0][1][0], boxes[1][1][0]) + 5)
 
 
+def test_swap_meshes_takes_used_ids_from_the_parse(tmp: LocalPath) -> None:
+    """Object 500's start tag has a '>' in an attribute before its id: the added objects' ids
+    still go above it."""
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+    entries = zip_entries(project)
+    child = entries["3D/Objects/object_1.model"].decode().replace('<object id="1"', '<object name="a>b" id="500"')
+    root = entries["3D/3dmodel.model"].decode().replace('objectid="1"', 'objectid="500"')
+    write_zip(project, {**entries, "3D/Objects/object_1.model": child, "3D/3dmodel.model": root})
+
+    swap_meshes(project, [A, B])
+
+    assert [(o.parent, o.id) for o in read_project_objects(project)] == [("101", "500"), ("502", "501")]
+
+
+def test_swap_meshes_adds_with_the_root_models_own_production_prefix(tmp: LocalPath) -> None:
+    """A root model that binds the production namespace to `prod`: the added component's path
+    is written prod:path, and reads back."""
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+    entries = zip_entries(project)
+    root = entries["3D/3dmodel.model"].decode()
+    root = root.replace("xmlns:p=", "xmlns:prod=").replace("p:path=", "prod:path=").replace('requiredextensions="p"', 'requiredextensions="prod"')
+    write_zip(project, {**entries, "3D/3dmodel.model": root})
+
+    swap_meshes(project, [A, B])
+
+    after = zip_entries(project)["3D/3dmodel.model"].decode()
+    assert after.count("prod:path=") == 2 and " p:path=" not in after
+    assert [m.size() for m in read_meshes(project)] == [A.size(), B.size()]
+
+
 def test_swap_meshes_adds_one_part_of_a_two_part_parent(tmp: LocalPath) -> None:
     """Cloned from the last part ("right", extruder 2) of a two-part parent: the new model file
     holds one mesh object, the new settings block one part."""

@@ -26,7 +26,6 @@ slicer saves the project again. `put_3mf` and `put_3mfs` install a generated 3MF
 
 from __future__ import annotations
 
-import re
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
@@ -40,7 +39,6 @@ from ._xmledit import (
     _apply_edits,
     _InsertAfter,
     _parse_spans,
-    _prefix,
     _q,
     _Remove,
     _render_edits,
@@ -311,7 +309,7 @@ def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> dict[str, list
     part (or of its own, placed by a build item); a record without a `name` <metadata> gets none.
     With no model_settings.config: the `name` attribute of the mesh's <object>."""
     if project.settings is not None:
-        settings, spans = project.settings
+        settings, spans = project.settings.tree, project.settings.spans
         records = _part_records(settings, unit)
         by_id = {o.get("id"): o for o in settings.findall("object")}
         direct = [unit.id] if any(p.parent is None for p in unit.placements) else []
@@ -326,7 +324,7 @@ def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> dict[str, list
             if m.get("key") == "name"
         ]
         return {MODEL_SETTINGS: named} if named else {}
-    model, model_spans = project.models[unit.file]
+    model, model_spans = project.models[unit.file].tree, project.models[unit.file].spans
     obj = next(o for o in model.iter(_q("object")) if o.get("id") == unit.id)
     return {unit.file: [_SetAttribute(model_spans[obj], "name", name)]}
 
@@ -347,7 +345,7 @@ def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None)
     indent = first.mesh_span.indent(project.package.contents[unit.file])
     edits: dict[str, list[_XmlEdit]] = {unit.file: [_Replace(first.mesh_span, _mesh_xml(fitted, indent))]}
     if project.settings is not None:
-        settings, spans = project.settings
+        settings, spans = project.settings.tree, project.settings.spans
         if records := _source_offset_edits(settings, spans, unit, new.center()):
             edits[MODEL_SETTINGS] = records
     if name is not None:
@@ -364,7 +362,7 @@ def _remove_edits(project: _Project, removed: Sequence[_SwapUnit], keep: Sequenc
     whole file (and its rel in 3D/_rels/3dmodel.model.rels) when no unit of `keep` lives there. In
     model_settings.config: the <object> block, plate <model_instance>s and <assemble_item>s of
     each root <object> that goes, and the <part> record of a removed unit whose parent stays."""
-    root_spans = project.root[1]
+    root_spans = project.root.spans
     graph = project.graph
     gone = {(u.file, u.id) for u in removed}
     kept_files = {u.file for u in keep}
@@ -395,19 +393,19 @@ def _remove_edits(project: _Project, removed: Sequence[_SwapUnit], keep: Sequenc
         if file not in kept_files:
             files[file] = None
             continue
-        model, spans = project.models[file]
+        model, spans = project.models[file].tree, project.models[file].spans
         for obj in model.iter(_q("object")):
             if (file, obj.get("id", "")) in gone:
                 drop(file, spans[obj])
     if files:
         assert project.rels is not None  # the slicer layout has one
-        rel_root, rel_spans = project.rels
+        rel_root, rel_spans = project.rels.tree, project.rels.spans
         for rel in rel_root.iter(_q("Relationship", RELS_NS)):
             if rel.get("Target", "").lstrip("/") in files:
                 drop(MODEL_RELS, rel_spans[rel])
 
     if project.settings is not None:
-        settings, spans = project.settings
+        settings, spans = project.settings.tree, project.settings.spans
         for obj in settings.findall("object"):
             oid = obj.get("id", "")
             if oid in whole:
@@ -438,29 +436,21 @@ class _Ids(NamedTuple):
     """The plate <model_instance>'s identify_id: one more than the largest one used."""
 
 
-_OBJECT_ID_RE = re.compile(rb"""<(?:[\w.-]+:)?object\s[^>]*?\bid\s*=\s*["'](\d+)["']""")
-"""The id of an <object> start tag, in any model file's bytes."""
-
-
 def _fresh_ids(project: _Project, count: int) -> list[_Ids]:
     """`count` sets of ids for added objects, none used in the project's package nor by each
-    other. Object ids are taken above every <object> id of every model file and every <object>
+    other. Object ids are taken above every <object> id of the model files and every <object>
     and <part> id of model_settings.config (Creality Print keeps them unique across files): two
     each, the mesh object's and its parent's."""
     contents = project.package.contents
-    used = [0]
-    for name, data in contents.items():
-        if name.endswith(".model"):
-            used += [int(m.group(1)) for m in _OBJECT_ID_RE.finditer(data)]
+    records = [o for model in project.models.values() for o in model.tree.iter(_q("object"))]
     identify = [0]
     if project.settings is not None:
-        config = project.settings[0]
-        for elem in (*config.iter("object"), *config.iter("part")):
-            if (oid := elem.get("id", "")).isdigit():
-                used.append(int(oid))
+        config = project.settings.tree
+        records += [*config.iter("object"), *config.iter("part")]
         for instance in config.iter("model_instance"):
             if (value := _metadata(instance, "identify_id") or "").isdigit():
                 identify.append(int(value))
+    used = [0, *(int(oid) for r in records if (oid := r.get("id", "")).isdigit())]
     next_id, next_identify = max(used) + 1, max(identify) + 1
     files = set(contents)
     ids: list[_Ids] = []
@@ -495,7 +485,7 @@ def _uuid_edit(elem: ET.Element, element: bytes, prefix: str | None) -> list[_Xm
 def _metadata_edits(element: bytes, values: Mapping[str, str], what: str) -> list[_XmlEdit]:
     """The edits that set the `value` of the <metadata> directly inside the copied record
     `element` whose key is in `values`."""
-    tree, spans = _parse_spans(element, what, ("metadata",))
+    tree, spans, _ = _parse_spans(element, what, ("metadata",))
     return [
         _SetAttribute(spans[m], "value", values[key]) for m in tree.findall("metadata") if (key := m.get("key", "")) in values
     ]
@@ -526,7 +516,7 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
     after the last one, when the template has them. A name with no settings record to hold it goes
     in the `name` attribute of the mesh <object>."""
     contents = project.package.contents
-    root_spans = project.root[1]
+    root_spans = project.root.spans
     graph = project.graph
     root_raw = contents[DEFAULT_ROOT_MODEL]
     last = template.placements[-1]
@@ -536,18 +526,19 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
     template_item = graph.items[graph.items_of[root_id][-1]]
     lowest = min(last.world.apply(v)[2] for v in template.mesh.vertices)
     linear = Affine((*last.world.m[:9], 0.0, 0.0, 0.0))
-    root_prefix = _prefix(root_raw, PROD_NS)
+    root_prefix = project.root.prefixes.get(PROD_NS)
     if root_prefix is None:
         raise ThreeMFError(f"{DEFAULT_ROOT_MODEL} declares no prefix for {PROD_NS}, needed for p:path")
 
     file_raw = contents[template.file]
-    model, model_spans = project.models[template.file]
+    template_model = project.models[template.file]
+    model, model_spans = template_model.tree, template_model.spans
     file_objects = list(model.iter(_q("object")))
     template_obj = next(o for o in file_objects if o.get("id") == template.id)
     obj_span = model_spans[template_obj]
     mesh_span = model_spans[next(e for e in template_obj if e.tag == _q("mesh"))]
     mesh_indent = mesh_span.indent(file_raw)
-    file_prefix = _prefix(file_raw, PROD_NS)
+    file_prefix = template_model.prefixes.get(PROD_NS)
     mesh_in_obj = _Span(*(at - obj_span.tag_start for at in mesh_span))  # in the copy of the <object>
 
     settings_block: ET.Element | None = None
@@ -555,7 +546,7 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
     instance_after: ET.Element | None = None
     template_assembled: ET.Element | None = None
     if project.settings is not None:
-        config, _ = project.settings
+        config = project.settings.tree
         settings_block = next((o for o in config.findall("object") if o.get("id") == root_id), None)
         for plate in config.iter("plate"):
             instances = plate.findall("model_instance")
@@ -615,7 +606,7 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
 
         if project.settings is not None:
             settings_raw = contents[MODEL_SETTINGS]
-            config, spans = project.settings
+            config, spans = project.settings.tree, project.settings.spans
             if settings_block is not None:
                 element = spans[settings_block].element(settings_raw)
                 block = _apply_edits(element, _block_edits(element, template, a, a.ids.parent), MODEL_SETTINGS)
@@ -650,7 +641,7 @@ def _rel_edits(project: _Project, targets: Sequence[str], edits: dict[str, list[
     of its last <Relationship> with a fresh Id, after it."""
     rels = project.package.contents[MODEL_RELS]
     assert project.rels is not None  # the slicer layout has one
-    rel_root, rel_spans = project.rels
+    rel_root, rel_spans = project.rels.tree, project.rels.spans
     existing = list(rel_root.iter(_q("Relationship", RELS_NS)))
     used = {r.get("Id", "") for r in existing}
     n = len(existing)
@@ -674,7 +665,7 @@ def _block_edits(element: bytes, template: _SwapUnit, a: _Added, root_id: str) -
     block into the added object's: its id; only the template's part kept, its id the new mesh
     object's, its `matrix` the identity and its
     source_offset_* the new mesh's centre; the object's and the part's name `a.name`, when given."""
-    tree, spans = _parse_spans(element, MODEL_SETTINGS, ("object", "part", "metadata"))
+    tree, spans, _ = _parse_spans(element, MODEL_SETTINGS, ("object", "part", "metadata"))
     parts = tree.findall("part")
     keep = next((p for p in parts if p.get("id") == template.id), None)
     out: list[_XmlEdit] = [_SetAttribute(spans[tree], "id", root_id)]

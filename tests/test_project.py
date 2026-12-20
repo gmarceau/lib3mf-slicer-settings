@@ -279,6 +279,14 @@ def test_placed_object_without_a_mesh_is_a_threemf_error(tmp: LocalPath) -> None
         read_mesh(path)
 
 
+def test_two_objects_with_one_id_is_a_threemf_error(tmp: LocalPath) -> None:
+    path = tmp / "twice.3mf"
+    one = box((-1, -1, -1), (1, 1, 1))
+    plain_3mf_text(path, MODEL_HEAD + mesh_xml(one) + mesh_xml(one) + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 1 in 3D/3dmodel\.model is defined twice"):
+        read_mesh(path)
+
+
 def test_bad_transform_numbers_is_a_threemf_error(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), "1 0 0 0 1 0 0 0 1 ten eleven twelve")])

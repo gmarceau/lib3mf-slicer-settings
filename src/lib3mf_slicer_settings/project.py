@@ -129,7 +129,7 @@ def _mesh_objects(
 ) -> list[_ParsedObject]:
     """Every object of the model `model` (parsed from the model file `name`, with the spans of its
     meshes) that has a mesh. Malformed geometry is a ThreeMFError rather than a silent default —
-    an object without an id, a <vertex> without x/y/z or with a value that is not a number, a
+    an object without an id or with the id of another, a <vertex> without x/y/z or with a value that is not a number, a
     <triangle> without v1/v2/v3 or with a value that is not an integer, or an index outside the
     object's vertices — and so is an id in `wanted` — an object a build item or a component of the
     root model names — that the file doesn't have, or that is neither a mesh object nor a parent
@@ -141,6 +141,8 @@ def _mesh_objects(
         oid = obj.get("id")
         if oid is None:
             raise ThreeMFError(f"an <object> in {name} has no id")
+        if oid in kind:
+            raise ThreeMFError(f"object {oid} in {name} is defined twice")
         mesh = obj.find(_q("mesh"))
         kind[oid] = "mesh" if mesh is not None else ("components" if obj.find(_q("components")) is not None else "")
         if mesh is None:
@@ -293,7 +295,7 @@ def _find_mesh_objects(
         wanted.setdefault(child.file, set()).add(child.id)
     placed: list[tuple[tuple[int, int], MeshObject]] = []
     for name in sorted(models):
-        model, spans = models[name]
+        model, spans = models[name].tree, models[name].spans
         for parsed in _mesh_objects(model, name, spans, wanted.get(name, set())):
             for placement in _placements(parsed, name, graph):
                 shown = _shown_name(names, placement.parent, parsed.id)
@@ -468,7 +470,7 @@ def _parse_project(package: Package) -> _Project:
     mesh objects can't be read (`_find_mesh_objects`)."""
     models, graph = _parse_models(package.contents)
     settings = _settings_spans(package)
-    names = _names_in(settings[0]) if settings is not None else {}
+    names = _names_in(settings.tree) if settings is not None else {}
     rels = package.contents.get(MODEL_RELS)
     rels_parse = _parse_spans(rels, MODEL_RELS, (_q("Relationship", RELS_NS),)) if rels is not None else None
     return _Project(package, models, graph, settings, rels_parse, _find_mesh_objects(models, graph, names))

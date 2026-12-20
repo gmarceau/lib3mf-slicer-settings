@@ -36,10 +36,12 @@ class _Span(NamedTuple):
 
 
 class _Parsed(NamedTuple):
-    """An XML file as an element tree, plus the span of each element of the tags asked for."""
+    """An XML file as an element tree, the span of each element of the tags asked for, and the
+    prefix it declares for each namespace (the first, when several)."""
 
     tree: ET.Element
     spans: dict[ET.Element, _Span]
+    prefixes: dict[str, str]
 
 
 def _q(tag: str, ns: str = CORE_NS) -> str:
@@ -206,6 +208,7 @@ def _parse_spans(data: bytes, name: str, tags: Iterable[str]) -> _Parsed:
     wanted = frozenset(tags)
     stack: list[ET.Element] = []
     spans: dict[ET.Element, _Span] = {}
+    prefixes: dict[str, str] = {}
     pending: dict[ET.Element, tuple[int, int]] = {}  # each element waiting for its end tag: its indent and tag start
     root: ET.Element | None = None
     parser = expat.ParserCreate(namespace_separator="}")
@@ -232,6 +235,11 @@ def _parse_spans(data: bytes, name: str, tags: Iterable[str]) -> _Parsed:
         if starts is not None:  # the parser sits at the '<' of the end tag
             spans[elem] = _Span(*starts, data.find(b">", parser.CurrentByteIndex) + 1)
 
+    def namespace(prefix: str | None, uri: str) -> None:
+        if prefix is not None:
+            prefixes.setdefault(uri, prefix)
+
+    parser.StartNamespaceDeclHandler = namespace
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     try:
@@ -240,7 +248,7 @@ def _parse_spans(data: bytes, name: str, tags: Iterable[str]) -> _Parsed:
         raise ThreeMFError(f"{name} is not valid XML ({e})") from e
     if root is None:  # expat already rejected a document without an element
         raise ThreeMFError(f"{name} is not valid XML (no root element)")
-    return _Parsed(root, spans)
+    return _Parsed(root, spans, prefixes)
 
 
 def _render_edits(package: Package, edits: Mapping[str, Sequence[_XmlEdit]]) -> dict[str, str]:
@@ -252,12 +260,6 @@ def _render_edits(package: Package, edits: Mapping[str, Sequence[_XmlEdit]]) -> 
             raise ThreeMFError(f"the 3MF has no {name} entry")
         texts[name] = _apply_edits(package.contents[name], entry_edits, name)
     return texts
-
-
-def _prefix(raw: bytes, ns: str) -> str | None:
-    """The prefix the XML file `raw` declares for the namespace `ns`; None when it declares none."""
-    m = re.search(rb"""xmlns:([\w.-]+)\s*=\s*["']""" + re.escape(ns.encode()) + rb"""["']""", raw)
-    return None if m is None else m.group(1).decode("ascii")
 
 
 def _whole(element: bytes) -> _Span:
