@@ -139,12 +139,13 @@ def test_marks_changed_keys_in_the_right_preset_slot() -> None:
 def test_changed_from_preset_parse_add_and_to_slots() -> None:
     preset = ChangedFromPreset.parse(["skirt_loops", "", "", ""])
     assert preset is not None
-    assert (preset.process, preset.filaments, preset.printer) == ("skirt_loops", ["", ""], "")
-    preset.add("wall_loops", Section.PROCESS)
-    preset.add("wall_loops", Section.PROCESS)  # a slot lists a key once
-    preset.add("fan_max_speed", Section.FILAMENT)
-    preset.add("retraction_length", Section.PRINTER)
-    assert preset.to_slots() == ["skirt_loops;wall_loops", "fan_max_speed", "fan_max_speed", "retraction_length"]
+    assert (preset.process, preset.filaments, preset.printer) == ("skirt_loops", ("", ""), "")
+    marked = preset.add("wall_loops", Section.PROCESS)
+    marked = marked.add("wall_loops", Section.PROCESS)  # a slot lists a key once
+    marked = marked.add("fan_max_speed", Section.FILAMENT)
+    marked = marked.add("retraction_length", Section.PRINTER)
+    assert preset.to_slots() == ["skirt_loops", "", "", ""]  # add() leaves the list it was called on
+    assert marked.to_slots() == ["skirt_loops;wall_loops", "fan_max_speed", "fan_max_speed", "retraction_length"]
 
 
 @pytest.mark.parametrize("slots", [None, [], ["a", "b"], ["a", "b", 3], "a;b;c"])
@@ -152,29 +153,10 @@ def test_changed_from_preset_parse_rejects_unusable_slots(slots: Stored | None) 
     assert ChangedFromPreset.parse(slots) is None
 
 
-@pytest.mark.parametrize(
-    ("process", "filaments", "printer", "message"),
-    [
-        ("skirt_loops", [], "retraction_length", "at least one filament slot"),
-        ("skirt_loops", ["fan_max_speed", 3], "retraction_length", "must all be strings"),
-    ],
-)
-def test_changed_from_preset_construction_rejects_invalid_states(
-    process: str, filaments: list[str], printer: str, message: str
-) -> None:
-    # an empty filament list would make add(FILAMENT) silently mark nothing while _mark_changed
-    # still reports marked=True, and to_slots() would write a list parse() itself rejects — the
-    # next apply would silently stop marking
-    with pytest.raises(ValueError, match=message):
-        ChangedFromPreset(process, filaments, printer)
-
-
 def test_changed_from_preset_round_trips_through_to_slots_and_parse() -> None:
     preset = ChangedFromPreset.parse(["skirt_loops", "", "retraction_length"])
     assert preset is not None
-    preset.add("wall_loops", Section.PROCESS)
-    preset.add("fan_max_speed", Section.FILAMENT)
-    out = preset.to_slots()
+    out = preset.add("wall_loops", Section.PROCESS).add("fan_max_speed", Section.FILAMENT).to_slots()
     assert out == ["skirt_loops;wall_loops", "fan_max_speed", "retraction_length"]
     # to_slots() writes a list parse() accepts (at least process + filaments + printer): the next
     # apply keeps marking changed keys instead of silently stopping

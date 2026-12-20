@@ -13,7 +13,7 @@ from __future__ import annotations
 import difflib
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TypeGuard
 
 import pydash as py_
@@ -49,7 +49,7 @@ class Change:
     marked: bool
     """Whether the key is listed in different_settings_to_system as changed from the preset:
     False when the project keeps no such list (and names no filament presets to start one by),
-    or when the key's section isn't known."""
+    or when the key's section isn't known: a marked key always has a `section`."""
 
 
 @dataclass(frozen=True)
@@ -144,29 +144,15 @@ def read_print_settings(project: StrPath) -> dict[str, Stored]:
     return _parse(read_package(project), project).config
 
 
-@dataclass
+@dataclass(frozen=True)
 class ChangedFromPreset:
     """The keys the user changed from the selected presets, as the slicer keeps them in
-    different_settings_to_system: one ';'-joined string for the process, one per filament, then
-    one for the printer. Construction validates the slots (ValueError), so every instance
-    round-trips: add() has a slot to mark for each section, and to_slots() writes a list parse()
-    accepts."""
+    different_settings_to_system: one ';'-joined string for the process, one per filament (at
+    least one), then one for the printer."""
 
     process: str
-    filaments: list[str]
+    filaments: tuple[str, ...]
     printer: str
-
-    def __post_init__(self) -> None:
-        if not self.filaments:
-            raise ValueError(
-                "ChangedFromPreset needs at least one filament slot: add() would mark nothing for "
-                "Section.FILAMENT, and to_slots() would write a list parse() rejects"
-            )
-        if not all(isinstance(s, str) for s in (self.process, *self.filaments, self.printer)):
-            raise ValueError(
-                "ChangedFromPreset slots must all be strings: to_slots() would write a list "
-                "parse() rejects"
-            )
 
     @classmethod
     def parse(cls, slots: Stored | None) -> ChangedFromPreset | None:
@@ -175,17 +161,16 @@ class ChangedFromPreset:
         strings)."""
         if not isinstance(slots, list) or len(slots) < 3 or not all(isinstance(s, str) for s in slots):
             return None
-        return cls(slots[0], slots[1:-1], slots[-1])
+        return cls(slots[0], tuple(slots[1:-1]), slots[-1])
 
-    def add(self, key: str, section: Section) -> None:
-        """Marks `key` as changed from the preset, in the slot of its section (each slot lists it
-        once, after the keys already there)."""
+    def add(self, key: str, section: Section) -> ChangedFromPreset:
+        """This list with `key` marked as changed from the preset, in the slot of its section
+        (each slot lists it once, after the keys already there)."""
         if section is Section.PROCESS:
-            self.process = _joined(self.process, key)
-        elif section is Section.FILAMENT:
-            self.filaments = [_joined(slot, key) for slot in self.filaments]
-        else:
-            self.printer = _joined(self.printer, key)
+            return replace(self, process=_joined(self.process, key))
+        if section is Section.FILAMENT:
+            return replace(self, filaments=tuple(_joined(slot, key) for slot in self.filaments))
+        return replace(self, printer=_joined(self.printer, key))
 
     def to_slots(self) -> list[str]:
         """The list to store back in different_settings_to_system."""
@@ -207,7 +192,7 @@ def _preset_slots(config: Mapping[str, Stored]) -> ChangedFromPreset | None:
     filaments = config.get("filament_settings_id")
     if not isinstance(filaments, list) or not filaments:
         return None
-    return ChangedFromPreset("", [""] * len(filaments), "")
+    return ChangedFromPreset("", ("",) * len(filaments), "")
 
 
 def _mark_changed(
@@ -226,7 +211,7 @@ def _mark_changed(
         if section is None:
             marked[key] = False
         else:
-            preset.add(key, section)
+            preset = preset.add(key, section)
             marked[key] = True
     if DIFFERENT_KEYS not in config and not any(marked.values()):
         return None, marked

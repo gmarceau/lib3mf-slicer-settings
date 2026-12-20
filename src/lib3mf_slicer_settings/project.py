@@ -12,7 +12,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from ._xmledit import PROD_NS, RELS_NS, _entry, _parse_spans, _Parsed, _q, _Span, _xml
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, PROJECT_SETTINGS, Package, read_package
@@ -124,19 +124,23 @@ def _seams(tris: list[ET.Element]) -> list[int] | None:
     return seams
 
 
+_Kind = Literal["mesh", "components", "empty"]
+"""What an <object> holds."""
+
+
 def _mesh_objects(
     model: ET.Element, name: str, spans: Mapping[ET.Element, _Span], wanted: Iterable[str]
 ) -> list[_ParsedObject]:
     """Every object of the model `model` (parsed from the model file `name`, with the spans of its
     meshes) that has a mesh. Malformed geometry is a ThreeMFError rather than a silent default —
-    an object without an id or with the id of another, a <vertex> without x/y/z or with a value that is not a number, a
-    <triangle> without v1/v2/v3 or with a value that is not an integer, or an index outside the
-    object's vertices — and so is an id in `wanted` — an object a build item or a component of the
+    an object without an id or with the id of another, a <vertex> without x/y/z or with a value
+    that is not a number, a <triangle> without v1/v2/v3 or with a value that is not an integer,
+    or an index outside the object's vertices — and so is an id in `wanted` — an object a build item or a component of the
     root model names — that the file doesn't have, or that is neither a mesh object nor a parent
     of one: the swap would have nothing to replace, and that is found out at parse time, not write
     time. Every message names the object and its file."""
     found: list[_ParsedObject] = []
-    kind: dict[str, str] = {}  # each object's id: what it holds — "mesh", "components" or nothing
+    kind: dict[str, _Kind] = {}
     for obj in model.iter(_q("object")):
         oid = obj.get("id")
         if oid is None:
@@ -144,7 +148,7 @@ def _mesh_objects(
         if oid in kind:
             raise ThreeMFError(f"object {oid} in {name} is defined twice")
         mesh = obj.find(_q("mesh"))
-        kind[oid] = "mesh" if mesh is not None else ("components" if obj.find(_q("components")) is not None else "")
+        kind[oid] = "mesh" if mesh is not None else ("components" if obj.find(_q("components")) is not None else "empty")
         if mesh is None:
             continue
         vertices = [_vertex(v, oid, name) for v in mesh.iter(_q("vertex"))]
@@ -164,7 +168,7 @@ def _mesh_objects(
     for oid in sorted(wanted):
         if oid not in kind:
             raise ThreeMFError(f"object {oid} in {name} is not found")
-        if not kind[oid]:
+        if kind[oid] == "empty":
             raise ThreeMFError(f"object {oid} in {name} has no <mesh> or <components>")
     return found
 
@@ -478,20 +482,32 @@ def _parse_project(package: Package) -> _Project:
 
 @dataclass(frozen=True)
 class _SwapUnit:
-    """One mesh object of a project with all its copies: what one new mesh replaces."""
+    """One mesh object of a project with all its copies: what one new mesh replaces. Made only
+    by `_group_units`."""
 
-    file: str
-    """The zip entry name of the model file the mesh lives in."""
-    id: str
-    """The object's id in that model file."""
-    name: str | None
-    """The object's name as the slicer shows it: from model_settings.config (the part's name,
-    else its object's), else the `name` attribute of its <object>; None when it has none."""
-    parents: tuple[str, ...]
-    """The ids of the root-model objects that place it with a <component>, in build order;
-    empty when build items place it directly."""
     placements: tuple[MeshObject, ...]
     """Its copies, in build order: one per build item or component that places it."""
+
+    @property
+    def file(self) -> str:
+        """The zip entry name of the model file the mesh lives in."""
+        return self.placements[0].file
+
+    @property
+    def id(self) -> str:
+        """The object's id in that model file."""
+        return self.placements[0].id
+
+    @property
+    def name(self) -> str | None:
+        """The object's name as the slicer shows it, its first copy's (`MeshObject.name`)."""
+        return self.placements[0].name
+
+    @property
+    def parents(self) -> tuple[str, ...]:
+        """The ids of the root-model objects that place it with a <component>, in build order;
+        empty when build items place it directly."""
+        return tuple(dict.fromkeys(p.parent for p in self.placements if p.parent is not None))
 
     @property
     def mesh(self) -> Mesh:
@@ -501,21 +517,11 @@ class _SwapUnit:
 
 def _group_units(objects: Sequence[MeshObject]) -> list[_SwapUnit]:
     """`objects` (one per placement, in build order) grouped into units: one per mesh object
-    (file, id), in the order of its first placement, its copies in theirs. A unit's name is its
-    first copy's (`MeshObject.name`)."""
+    (file, id), in the order of its first placement, its copies in theirs."""
     groups: dict[tuple[str, str], list[MeshObject]] = {}
     for obj in objects:
         groups.setdefault((obj.file, obj.id), []).append(obj)
-    return [
-        _SwapUnit(
-            file,
-            oid,
-            copies[0].name,
-            tuple(dict.fromkeys(c.parent for c in copies if c.parent is not None)),
-            tuple(copies),
-        )
-        for (file, oid), copies in groups.items()
-    ]
+    return [_SwapUnit(tuple(copies)) for copies in groups.values()]
 
 
 def read_meshes(path: StrPath) -> list[Mesh]:
