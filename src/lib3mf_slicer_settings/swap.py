@@ -50,7 +50,7 @@ from ._xmledit import (
 )
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, Package, read_package, write_package
 from .common import StrPath, ThreeMFError, as_path, format_number
-from .mesh import PAINT_COLOR_ATTR, PAINT_SEAM_ATTR, Affine, Mesh, Vec, _add, _sub, paint_color_code
+from .mesh import PAINT_COLOR_ATTR, PAINT_SEAM_ATTR, Affine, Mesh, Vec, _add, _state_code, _sub, paint_color_code
 from .project import (
     MODEL_RELS,
     _group_units,
@@ -110,7 +110,7 @@ def _paint_attr(filament: int, seam: int) -> str:
     """The paint_color and paint_seam attributes (each with its leading space) of a triangle of
     `filament` and seam mark `seam`; none for 0."""
     color = f' {PAINT_COLOR_ATTR}="{paint_color_code(filament)}"' if filament else ""
-    return color + (f' {PAINT_SEAM_ATTR}="{paint_color_code(seam)}"' if seam else "")
+    return color + (f' {PAINT_SEAM_ATTR}="{_state_code(seam)}"' if seam else "")
 
 
 def _mesh_xml(mesh: Mesh, indent: str) -> str:

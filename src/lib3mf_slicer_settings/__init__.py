@@ -3,7 +3,7 @@ their print settings, plate layout or thumbnails."""
 
 from ._layout import XY, Layout
 from .common import StrPath, ThreeMFError
-from .mesh import SEAM_BLOCK, SEAM_ENFORCE, Mesh, Tri, Vec, paint_color_code
+from .mesh import SEAM_BLOCK, SEAM_ENFORCE, Mesh, Seam, Tri, Vec, paint_color_code
 from .project import MeshObject, is_slicer_project, read_mesh, read_meshes, read_project_objects
 from .scrub import PrivatePath, private_paths, scrub_paths
 from .section import Section
@@ -20,6 +20,7 @@ __all__ = [
     "MeshObject",
     "MultiSwapReport",
     "PrivatePath",
+    "Seam",
     "Section",
     "SettingValue",
     "SettingsReport",

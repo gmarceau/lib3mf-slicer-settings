@@ -13,7 +13,7 @@ from plumbum.path.local import LocalPath
 from lib3mf_slicer_settings._xmledit import CORE_NS
 from lib3mf_slicer_settings._zip import Package, read_package
 from lib3mf_slicer_settings.common import StrPath, ThreeMFError
-from lib3mf_slicer_settings.mesh import SEAM_BLOCK, SEAM_ENFORCE, Affine, Mesh
+from lib3mf_slicer_settings.mesh import Affine, Mesh, Seam
 from lib3mf_slicer_settings.project import is_slicer_project, read_mesh, read_project_objects
 from lib3mf_slicer_settings.swap import fit_mesh, put_3mf, swap_mesh
 from lib3mf_slicer_settings.testing import (
@@ -486,7 +486,7 @@ def test_swap_writes_seams_as_paint_seam(tmp: LocalPath) -> None:
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     b = box((5, 5, 5), (7, 8, 9))
     colors = [1, 2] * 6
-    seams = [SEAM_ENFORCE, 0, SEAM_BLOCK] + [0] * 8 + [SEAM_ENFORCE]
+    seams: list[int] = [Seam.ENFORCE, Seam.NONE, Seam.BLOCK, *[Seam.NONE] * 8, Seam.ENFORCE]
     world = Affine.parse(IDENTITY_AT.format(x=0, y=0, z=1))
     assert fit_mesh(b, Mesh(b.vertices, b.triangles, colors, seams), world).seams == seams
     swap_mesh(project, Mesh(b.vertices, b.triangles, colors, seams))
@@ -497,3 +497,13 @@ def test_swap_writes_seams_as_paint_seam(tmp: LocalPath) -> None:
     assert [t.get("paint_color") for t in tris] == ["4", "8"] * 6
     mesh = read_mesh(project)
     assert mesh.seams == seams and mesh.colors == colors
+    assert mesh.seams is not None and all(isinstance(s, Seam) for s in mesh.seams)
+
+
+def test_unpainted_mesh_round_trips_equal(tmp: LocalPath) -> None:
+    """All-zero colours and seams are no paint: swapped in and read back, the mesh is the same."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    b = box((-1, -1, -1), (1, 1, 1))
+    swap_mesh(project, Mesh(b.vertices, b.triangles, [0] * 12, [Seam.NONE] * 12))
+    assert read_mesh(project) == Mesh(b.vertices, b.triangles, [0] * 12, [0] * 12)

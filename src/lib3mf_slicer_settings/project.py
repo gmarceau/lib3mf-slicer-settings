@@ -19,15 +19,13 @@ from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, PROJECT_SETTINGS, Package,
 from .common import StrPath, ThreeMFError, as_path
 from .mesh import (
     _FILAMENT_OF_CODE,
+    _SEAM_OF_CODE,
     PAINT_COLOR_ATTR,
     PAINT_SEAM_ATTR,
-    SEAM_BLOCK,
-    SEAM_ENFORCE,
     Affine,
     Mesh,
     Tri,
     Vec,
-    paint_color_code,
     read_stl,
 )
 
@@ -86,42 +84,23 @@ def _triangle(t: ET.Element, oid: str, name: str) -> Tri:
     return (indices[0], indices[1], indices[2])
 
 
-def _colors(tris: list[ET.Element]) -> list[int] | None:
-    """The filament of each <triangle> in `tris` from its `paint_color` (0 when it has none), when
-    every painted one is painted whole; None when none is, or when one is subdivided (painted in
-    parts) or otherwise not a whole-triangle code: per-triangle colours can't express it."""
-    codes = [t.get(PAINT_COLOR_ATTR) for t in tris]
+def _whole_triangle_marks(tris: list[ET.Element], attr: str, table: Mapping[str, int]) -> list[int] | None:
+    """The mark of each <triangle> in `tris` from its `attr` attribute, looked up in `table` (code
+    to mark; 0 when it has none), when every painted one is painted whole; None when none is, or
+    when one is subdivided (painted in parts) or otherwise not in `table`: per-triangle marks
+    can't express it."""
+    codes = [t.get(attr) for t in tris]
     if all(code is None for code in codes):
         return None
-    colors: list[int] = []
+    marks: list[int] = []
     for code in codes:
         if code is None:
-            colors.append(0)
-        elif (filament := _FILAMENT_OF_CODE.get(code.upper())) is not None:
-            colors.append(filament)
+            marks.append(0)
+        elif (mark := table.get(code.upper())) is not None:
+            marks.append(mark)
         else:
             return None
-    return colors
-
-
-_SEAM_OF_CODE = {paint_color_code(s): s for s in (SEAM_ENFORCE, SEAM_BLOCK)}
-
-
-def _seams(tris: list[ET.Element]) -> list[int] | None:
-    """The seam mark of each <triangle> in `tris` from its `paint_seam` (0 when it has none), when
-    every painted one is painted whole; None when none is, or when one is subdivided."""
-    codes = [t.get(PAINT_SEAM_ATTR) for t in tris]
-    if all(code is None for code in codes):
-        return None
-    seams: list[int] = []
-    for code in codes:
-        if code is None:
-            seams.append(0)
-        elif (mark := _SEAM_OF_CODE.get(code.upper())) is not None:
-            seams.append(mark)
-        else:
-            return None
-    return seams
+    return marks
 
 
 _Kind = Literal["mesh", "components", "empty"]
@@ -162,9 +141,9 @@ def _mesh_objects(
                         f"out of range (the object has {len(vertices)} vertices)"
                     )
         painted = any(set(t.attrib) - {"v1", "v2", "v3"} for t in tris)
-        found.append(
-            _ParsedObject(oid, Mesh(vertices, triangles, _colors(tris), _seams(tris)), painted, spans[mesh], obj.get("name"))
-        )
+        colors = _whole_triangle_marks(tris, PAINT_COLOR_ATTR, _FILAMENT_OF_CODE)
+        seams = _whole_triangle_marks(tris, PAINT_SEAM_ATTR, _SEAM_OF_CODE)
+        found.append(_ParsedObject(oid, Mesh(vertices, triangles, colors, seams), painted, spans[mesh], obj.get("name")))
     for oid in sorted(wanted):
         if oid not in kind:
             raise ThreeMFError(f"object {oid} in {name} is not found")

@@ -8,7 +8,7 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.common import ThreeMFError
-from lib3mf_slicer_settings.mesh import MAX_FILAMENT, Affine, Mesh, Vec, paint_color_code
+from lib3mf_slicer_settings.mesh import MAX_FILAMENT, Affine, Mesh, Seam, Vec, paint_color_code
 from lib3mf_slicer_settings.project import read_mesh
 from lib3mf_slicer_settings.testing import (
     binary_stl,
@@ -142,3 +142,10 @@ def test_mesh_seams_are_validated() -> None:
         Mesh(b.vertices, b.triangles, seams=[0, 0, 3] + [0] * 9)
     with pytest.raises(ThreeMFError, match="seam mark True of triangle 0"):
         Mesh(b.vertices, b.triangles, seams=[True] + [0] * 11)
+
+
+def test_mesh_without_any_paint_has_none() -> None:
+    b = box((0, 0, 0), (1, 1, 1))
+    mesh = Mesh(b.vertices, b.triangles, [0] * 12, [Seam.NONE] * 12)
+    assert mesh.colors is None and mesh.seams is None
+    assert mesh == Mesh(b.vertices, b.triangles)

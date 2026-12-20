@@ -5,7 +5,7 @@ triangle's filament as the `paint_color` attribute the slicers use for multi-col
 TriangleSelector serialisation, `paint_color_code`), so the slicer prints the part in those
 colours. Unpainted triangles print with the object's own filament. Likewise per-triangle seam
 paint (`Mesh.seams`): written as `paint_seam`, it tells the slicer where the seam must go
-(SEAM_ENFORCE) or must not go (SEAM_BLOCK).
+(Seam.ENFORCE) or must not go (Seam.BLOCK).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import struct
 from dataclasses import dataclass
+from enum import IntEnum
 
 from .common import StrPath, ThreeMFError, as_path
 
@@ -24,10 +25,23 @@ Tri = tuple[int, int, int]
 
 PAINT_COLOR_ATTR = "paint_color"
 PAINT_SEAM_ATTR = "paint_seam"
-SEAM_ENFORCE = 1
-"""A triangle where the seam must go: the slicer's EnforcerBlockerType::ENFORCER, written "4"."""
-SEAM_BLOCK = 2
-"""A triangle where the seam must not go: the slicer's EnforcerBlockerType::BLOCKER, written "8"."""
+
+
+class Seam(IntEnum):
+    """A triangle's seam mark: the slicer's EnforcerBlockerType."""
+
+    NONE = 0
+    """The slicer decides."""
+    ENFORCE = 1
+    """The seam must go there: ENFORCER, written "4"."""
+    BLOCK = 2
+    """The seam must not go there: BLOCKER, written "8"."""
+
+
+SEAM_ENFORCE = Seam.ENFORCE
+"""Alias of Seam.ENFORCE."""
+SEAM_BLOCK = Seam.BLOCK
+"""Alias of Seam.BLOCK."""
 MAX_FILAMENT = 32
 """The highest filament a triangle can be painted with: OrcaSlicer's EnforcerBlockerType::ExtruderMax."""
 
@@ -45,14 +59,21 @@ def paint_color_code(filament: int) -> str:
     ThreeMFError outside 1..MAX_FILAMENT."""
     if isinstance(filament, bool) or not isinstance(filament, int) or not 1 <= filament <= MAX_FILAMENT:
         raise ThreeMFError(f"filament {filament!r} is not a whole number in 1..{MAX_FILAMENT}")
-    if filament < 3:
-        return f"{filament << 2:X}"
-    if filament <= 17:
-        return f"{filament - 3:X}C"
-    return f"{filament - 18:X}FC"
+    return _state_code(filament)
 
 
-_FILAMENT_OF_CODE = {paint_color_code(f): f for f in range(1, MAX_FILAMENT + 1)}
+def _state_code(state: int) -> str:
+    """The TriangleSelector code of a whole triangle in `state` (1..MAX_FILAMENT): a filament for
+    `paint_color`, a Seam for `paint_seam`."""
+    if state < 3:
+        return f"{state << 2:X}"
+    if state <= 17:
+        return f"{state - 3:X}C"
+    return f"{state - 18:X}FC"
+
+
+_FILAMENT_OF_CODE = {_state_code(f): f for f in range(1, MAX_FILAMENT + 1)}
+_SEAM_OF_CODE = {_state_code(s): s for s in (Seam.ENFORCE, Seam.BLOCK)}
 
 
 @dataclass(frozen=True)
@@ -66,12 +87,14 @@ class Mesh:
     """The mesh's triangles, as indices into `vertices`."""
     colors: list[int] | None = None
     """One filament number per triangle (1-based, up to MAX_FILAMENT), or 0 for a triangle left
-    unpainted (it prints with the object's own filament); None when the mesh has no colours.
-    swap_mesh writes them as `paint_color` attributes. ThreeMFError at construction when the list
+    unpainted (it prints with the object's own filament); None when the mesh has no colours (an
+    all-zero list is made None). swap_mesh writes them as `paint_color` attributes. ThreeMFError at construction when the list
     is not as long as `triangles`, or holds a value that is not a whole number in 0..MAX_FILAMENT."""
     seams: list[int] | None = None
-    """One seam mark per triangle: SEAM_ENFORCE (the seam goes there), SEAM_BLOCK (it must not),
-    or 0 (the slicer decides); None when the mesh has no seam paint. swap_mesh writes them as
+    """One Seam per triangle: ENFORCE (the seam goes there), BLOCK (it must not), or NONE (the
+    slicer decides), made Seam values; None when the mesh has no seam paint (an all-NONE list is
+    made None).
+    swap_mesh writes them as
     `paint_seam` attributes. ThreeMFError at construction when the list is not as long as
     `triangles`, or holds another value."""
 
@@ -86,8 +109,13 @@ class Mesh:
             if len(self.seams) != len(self.triangles):
                 raise ThreeMFError(f"the mesh has {len(self.triangles)} triangles but {len(self.seams)} seam marks")
             for i, s in enumerate(self.seams):
-                if isinstance(s, bool) or s not in (0, SEAM_ENFORCE, SEAM_BLOCK):
-                    raise ThreeMFError(f"seam mark {s!r} of triangle {i} is not 0, SEAM_ENFORCE or SEAM_BLOCK")
+                if isinstance(s, bool) or s not in tuple(Seam):
+                    raise ThreeMFError(f"seam mark {s!r} of triangle {i} is not a Seam")
+        # No paint at all reads back as None: make it None here too, so meshes compare equal.
+        if self.colors is not None and not any(self.colors):
+            object.__setattr__(self, "colors", None)
+        if self.seams is not None:
+            object.__setattr__(self, "seams", [Seam(s) for s in self.seams] if any(self.seams) else None)
 
     def bbox(self) -> tuple[Vec, Vec]:
         """The (lowest corner, highest corner) of the axis-aligned bounding box. ThreeMFError when empty."""
