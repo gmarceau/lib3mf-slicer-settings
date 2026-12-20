@@ -323,8 +323,8 @@ def _rewritten(original: str, before: Mapping[str, Stored], after: Mapping[str, 
     spans = _value_spans(original)
     changed = {key for key, value in after.items() if before.get(key) != value}
     # every changed key but a new one has a span (`before` is this very text parsed); every patch
-    # reads only inside its own value's span, so they are all computed against the original text,
-    # and the splices run back to front, so a changed value never shifts another one's span
+    # reads only inside its own value's span, so they are all computed against the original text;
+    # text_patches applies them together
     patches = [
         (start, end, _rendered_value(original, start, end, after[key]))
         for key, (start, end) in spans.items()

@@ -76,7 +76,8 @@ looser than the 9 significant digits transforms are written with."""
 
 @dataclass(frozen=True)
 class SwapReport:
-    """What swap_mesh changed, as data to word the outcome with."""
+    """What swap_mesh changed, or swap_meshes changed in one object, as data to word the outcome
+    with."""
 
     copies: int
     """How many copies of the object had their mesh replaced: one per placement (build item or
@@ -87,10 +88,12 @@ class SwapReport:
     """The bounding-box size of the new mesh."""
     dropped_paint: bool
     """Whether a replaced mesh carried per-triangle paint data (supports, seams, colours), which
-    the new mesh does not keep. The new mesh's own `colors`, if any, are written regardless."""
+    the new mesh does not keep. The new mesh's own `colors` and `seams`, if any, are written
+    regardless."""
     name: str | None = None
-    """The object's name after the swap: the name given to swap_meshes, else the one the project
-    had (see `_SwapUnit.name`); None when it has none."""
+    """The object's name after the swap: the name given to swap_meshes, else the one the project's
+    object had (an added object: the one it was cloned from; `MeshObject.name`); None when it has
+    none."""
 
     @property
     def added(self) -> bool:
@@ -160,20 +163,23 @@ def _write_edits(project: StrPath, package: Package, edits: _PackageEdits, *, sc
 
 
 def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
-    """Replaces the mesh of every object of the 3MF at `project` — a slicer project or a plain
-    one — with `new`, and writes the file in place: the settings, plate placement and thumbnails
-    are kept, and the `source_offset_*` records of model_settings.config, when the file has
-    them, are set to the new mesh's centre. `new` is fitted to each object the way the slicers
-    fit theirs: centred on the old mesh's bounding-box centre, then lifted so its lowest point
-    keeps the old lowest world Z (on the bed). Copies of one object (several build items or
-    components for it) share the fitted mesh, and count one each in the report. The old mesh's
-    paint is dropped (SwapReport.dropped_paint); `new.colors` and `new.seams`, if any, are written
-    as each triangle's `paint_color` and `paint_seam`. Raises ThreeMFError, the file left
-    untouched, when the 3MF has no mesh objects, it holds several mesh objects (read_mesh's rule:
-    e.g. a part cut in two, or a part added), the placements of one object differ by more than an
-    XY shift (a copy at another height, or rotated or scaled: one fitted mesh can't serve them —
-    re-import the STL in the slicer instead), or a model file to change is not UTF-8 text.
-    Unless `scrub` is False, its absolute paths are cut to bare file names, like `scrub_paths`."""
+    """Replaces the mesh of the one mesh object of the 3MF at `project` (a slicer project or a
+    plain 3MF), all its copies included, with `new`, and writes the file in place. The settings,
+    plate placement and thumbnails are kept; the `source_offset_*` records of
+    model_settings.config, when the file has them, are set to the new mesh's centre.
+
+    `new` is fitted the way the slicers fit theirs: centred on the old mesh's bounding-box centre,
+    then lifted so its lowest point keeps the old lowest world Z (on the bed). The copies share
+    the fitted mesh (`SwapReport.copies`). The old mesh's paint is dropped
+    (`SwapReport.dropped_paint`); `new.colors` and `new.seams`, if any, are written as each
+    triangle's `paint_color` and `paint_seam`. Unless `scrub` is False, absolute paths are cut to
+    bare file names, like `scrub_paths`.
+
+    Raises ThreeMFError, the file left untouched, when:
+    - the 3MF has no mesh object, or several (read_mesh's rule: e.g. a part cut in two, or added);
+    - the copies differ by more than an XY shift (one at another height, or rotated or scaled):
+      one fitted mesh can't serve them, so re-import the STL in the slicer instead;
+    - a model file to change is not UTF-8 text, or the result would have broken references."""
     package = read_package(project)
     with _named(project):
         parsed = _parse_project(package)

@@ -521,11 +521,12 @@ def _settings_spans(package: Package) -> _Parsed | None:
 
 
 def read_mesh(path: StrPath) -> Mesh:
-    """Reads the single mesh of an STL or a 3MF: a plain one (e.g. written by OpenSCAD), or a slicer
-    project holding one mesh object, placed any number of times (copies), in its local
-    coordinates. A 3MF's whole-triangle `paint_color` paint is read into `colors`; they are None
-    when it has none, or when a triangle is painted in parts (subdivided). ThreeMFError when the suffix is neither .stl nor .3mf, or the 3MF holds no mesh
-    object or several (e.g. a part cut in two in the slicer)."""
+    """The one mesh of an STL or a 3MF, in its local coordinates: a plain 3MF (e.g. written by
+    OpenSCAD) or a slicer project holding one mesh object, placed any number of times (copies).
+    A 3MF's whole-triangle `paint_color` and `paint_seam` paint is read into `colors` and `seams`;
+    each is None when the 3MF has none of that paint, or paints a triangle in parts (subdivided).
+    An STL has no paint. ThreeMFError when the suffix is neither .stl nor .3mf, or the 3MF holds
+    no mesh object or several (e.g. a part cut in two in the slicer)."""
     suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
         return read_stl(path)

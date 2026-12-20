@@ -79,7 +79,7 @@ _SEAM_OF_CODE = {_state_code(s): s for s in (Seam.ENFORCE, Seam.BLOCK)}
 @dataclass(frozen=True)
 class Mesh:
     """A triangle mesh: vertices shared by the triangles, in mm, with optional per-triangle
-    filament colours."""
+    filament colours and seam marks."""
 
     vertices: list[Vec]
     """The mesh's points, in mm."""
@@ -88,15 +88,14 @@ class Mesh:
     colors: list[int] | None = None
     """One filament number per triangle (1-based, up to MAX_FILAMENT), or 0 for a triangle left
     unpainted (it prints with the object's own filament); None when the mesh has no colours (an
-    all-zero list is made None). swap_mesh writes them as `paint_color` attributes. ThreeMFError at construction when the list
-    is not as long as `triangles`, or holds a value that is not a whole number in 0..MAX_FILAMENT."""
+    all-zero list is made None). swap_mesh writes them as `paint_color` attributes. ThreeMFError
+    at construction when the list is not as long as `triangles`, or holds a value that is not a
+    whole number in 0..MAX_FILAMENT."""
     seams: list[int] | None = None
     """One Seam per triangle: ENFORCE (the seam goes there), BLOCK (it must not), or NONE (the
     slicer decides), made Seam values; None when the mesh has no seam paint (an all-NONE list is
-    made None).
-    swap_mesh writes them as
-    `paint_seam` attributes. ThreeMFError at construction when the list is not as long as
-    `triangles`, or holds another value."""
+    made None). swap_mesh writes them as `paint_seam` attributes. ThreeMFError at construction
+    when the list is not as long as `triangles`, or holds another value."""
 
     def __post_init__(self) -> None:
         if self.colors is not None:
