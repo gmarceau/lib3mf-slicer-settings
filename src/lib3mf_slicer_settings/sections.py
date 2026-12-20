@@ -1,15 +1,15 @@
 """Which keys of Metadata/project_settings.config are process, filament or printer settings.
 
-The baseline is hand-written: the keys a program realistically sets, a few dozen of them. On top
-of it, the installed slicer's own profiles are read at first use (a one-second walk of
-<profiles>/<vendor>/{process,filament,machine}/*.json; LIB3MF_PROFILES points elsewhere) and the
-keys they classify win, so a slicer-equipped machine knows every key the slicer knows — fresh
-across slicer updates, where a shipped table goes stale. On macOS the derived table is cached in
-~/Library/Caches/lib3mf-slicer-settings/sections.json until the profiles change, so the walk runs
-once per slicer update; deleting the file is always safe. A key outside both is nobody's guess:
-its value is applied all the same, it just isn't marked as changed from the preset (and shows up
-in SettingsReport.unclassified). The keys the old generator left out as ambiguous (in more than
-one kind of profile) are left out of the baseline too, and drop out of the derived table.
+The baseline is hand-written: the keys a program realistically sets, a few dozen of them. On top of
+it, the installed slicer's own profiles are read at first use (a slow walk, about a second on a
+full install, of <profiles>/<vendor>/{process,filament,machine}/*.json; LIB3MF_PROFILES points
+elsewhere) and the keys they classify win, so a slicer-equipped machine knows every key the slicer
+knows — fresh across slicer updates, where a shipped table goes stale. On macOS the derived table
+is cached in ~/Library/Caches/lib3mf-slicer-settings/sections.json until the profiles change, so
+the walk runs once per slicer update; deleting the file is always safe. A key outside both is
+nobody's guess: its value is applied all the same, it just isn't marked as changed from the preset
+(and shows up in SettingsReport.unclassified). A key found in more than one kind of profile is
+ambiguous: it is left out of the baseline and drops out of the derived table.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ _BASELINE: tuple[tuple[Section, tuple[str, ...]], ...] = (
 """The keys per section, as tuples so a duplicate can be asserted out, not silently collapsed."""
 
 BASELINE: dict[str, Section] = {key: section for section, keys in _BASELINE for key in keys}
-"""The built-in section table: 39 keys a script sets (unclassified beyond it, no guessing)."""
+"""The built-in section table, used alone when no slicer is found."""
 
 # Keys every profile carries about the profile itself, not about printing.
 PROFILE_META = {
@@ -225,8 +225,8 @@ def _derived() -> dict[str, Section]:
     filament and machine profiles, with the keys that sit in more than one kind dropped (the
     baseline's answer for them survives the merge). No slicer found, or a walk that fails: {} —
     the baseline alone, never an error past this module. The table is cached on disk (keyed by
-    the profiles folder and its fingerprint), so the one-second read runs once per slicer update,
-    not once per process; a fresh cache costs a stat walk (~60 ms) and a small JSON read.
+    the profiles folder and its fingerprint), so the walk runs once per slicer update, not once
+    per process; a fresh cache costs only a stat walk and a small JSON read.
     Two threads racing the first section_of() may both derive: duplicate work, same answer, no lock."""
     profiles = _profiles_dir()
     if profiles is None:
@@ -251,7 +251,7 @@ def section_of(key: str) -> Section | None:
     """The section `key` belongs to (process, filament or printer), or None when no table knows
     it: the classification settings.py marks changed keys with, and reports in
     SettingsReport.unclassified. The first call reads the installed slicer's profiles — from the
-    cache when it is fresh, else a one-second walk that refills it; only the apply path can reach
+    cache when it is fresh, else a walk that refills it; only the apply path can reach
     this — and later calls answer from the memo."""
     global _MERGED
     if _MERGED is None:

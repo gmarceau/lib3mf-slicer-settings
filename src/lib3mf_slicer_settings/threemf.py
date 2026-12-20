@@ -1,5 +1,5 @@
-"""The old home of the mesh types, kept so callers that import `Tri` and `Vec` from here still
-work: import them from the package root instead."""
+"""Re-exports `Tri` and `Vec` for callers that import them from here; the package root exports
+them too."""
 
 from .mesh import Tri, Vec
 
