@@ -11,7 +11,7 @@ from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.common import ThreeMFError
 from lib3mf_slicer_settings.mesh import Mesh, Vec
-from lib3mf_slicer_settings.project import read_mesh, read_meshes, read_project_objects
+from lib3mf_slicer_settings.project import read_mesh, read_meshes, read_meshes_and_names, read_project_objects
 from lib3mf_slicer_settings.swap import put_3mfs, swap_mesh, swap_meshes
 from lib3mf_slicer_settings.testing import (
     MODEL_HEAD,
@@ -118,6 +118,28 @@ def test_read_meshes_in_build_order(tmp: LocalPath) -> None:
     assert [m.size() for m in read_meshes(stl)] == [(2, 2, 2)]
     with pytest.raises(ThreeMFError, match="not an .stl or .3mf"):
         read_meshes(tmp / "part.obj")
+
+
+def test_read_meshes_and_names_feeds_swap_meshes(tmp: LocalPath) -> None:
+    """read_meshes_and_names gives each mesh its object's name, None when it has none, and its
+    names go straight to swap_meshes: a None name keeps the object's name and matches by position."""
+    source = tmp / "source.3mf"
+    plain_3mf_text(
+        source,
+        MODEL_HEAD + mesh_xml(B, "1").replace('id="1"', 'id="1" name="alpha"') + mesh_xml(A, "2")
+        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
+    )
+    meshes, names = read_meshes_and_names(source)
+    assert (meshes, names) == ([B, A], ["alpha", None])
+    stl = tmp / "part.stl"
+    binary_stl(stl, A)
+    assert read_meshes_and_names(stl)[1] == [None]
+
+    project = tmp / "named.3mf"
+    named_project(project, TWO)
+    report = swap_meshes(project, meshes, names=names)
+    assert [(r.name, r.new_size) for r in report.objects] == [("alpha", (4, 6, 8)), ("beta", (2, 2, 2))]
+    assert [o.name for o in read_project_objects(project)] == ["alpha", "beta"]
 
 
 def test_read_mesh_on_two_objects_points_to_read_meshes(tmp: LocalPath) -> None:

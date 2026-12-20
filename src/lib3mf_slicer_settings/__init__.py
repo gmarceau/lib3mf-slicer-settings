@@ -4,7 +4,7 @@ their print settings, plate layout or thumbnails."""
 from ._layout import XY, Layout
 from .common import StrPath, ThreeMFError
 from .mesh import SEAM_BLOCK, SEAM_ENFORCE, Mesh, Seam, Tri, Vec, paint_color_code
-from .project import MeshObject, is_slicer_project, read_mesh, read_meshes, read_project_objects
+from .project import MeshObject, is_slicer_project, read_mesh, read_meshes, read_meshes_and_names, read_project_objects
 from .scrub import PrivatePath, private_paths, scrub_paths
 from .section import Section
 from .settings import Change, SettingsReport, SettingValue, Stored, apply_print_settings, read_print_settings
@@ -38,6 +38,7 @@ __all__ = [
     "put_3mfs",
     "read_mesh",
     "read_meshes",
+    "read_meshes_and_names",
     "read_print_settings",
     "read_project_objects",
     "scrub_paths",

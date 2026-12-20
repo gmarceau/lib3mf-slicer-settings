@@ -118,7 +118,7 @@ mesh; `SwapReport.dropped_paint` tells you when it was dropped.
 ### Several objects
 
 ```python
-from lib3mf_slicer_settings import put_3mfs, read_mesh, read_meshes, swap_meshes
+from lib3mf_slicer_settings import put_3mfs, read_mesh, read_meshes, read_meshes_and_names, swap_meshes
 
 # One new mesh per object; here the kit's base and lid, named as the slicer should show them.
 report = swap_meshes("kit_print.3mf", [read_mesh("base.stl"), read_mesh("lid.stl")],
@@ -130,6 +130,10 @@ print(report.added, report.removed)
 # The same from one multi-object 3MF: its meshes, in build order.
 swap_meshes("kit_print.3mf", read_meshes("build/kit.3mf"))
 
+# With their names too (None for an unnamed object: it keeps its name, matches by position).
+meshes, names = read_meshes_and_names("build/kit.3mf")
+swap_meshes("kit_print.3mf", meshes, names=names)
+
 # Or: install a freshly generated multi-object 3MF at a path, like put_3mf.
 report = put_3mfs("build/kit.3mf", "kit_print.3mf")   # MultiSwapReport, or None for a fresh copy
 ```
@@ -139,8 +143,8 @@ are one unit: they all get the same new mesh. The order is build order, the orde
 object list shows; `read_meshes` reads the meshes of an STL or 3MF in that order, one per mesh
 object.
 
-- **Match.** With `names` (one per new mesh), a new mesh whose name is the name of exactly one
-  object, and of no other new mesh, takes that object. The other new meshes take the remaining
+- **Match.** With `names` (one per new mesh; None for no name), a new mesh whose name is the
+  name of exactly one object, and of no other new mesh, takes that object. The other new meshes take the remaining
   objects by position, in build order, so duplicate names (the two halves of a cut part often
   share one) fall back to position. Without `names`, the match is by position only. Given names
   are written as the objects' names.

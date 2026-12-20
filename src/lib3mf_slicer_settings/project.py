@@ -502,22 +502,21 @@ def read_meshes(path: StrPath) -> list[Mesh]:
     its local coordinates, with its `paint_color` and `paint_seam` paint like read_mesh's. Copies
     of one mesh object give one mesh. An STL gives one mesh. ThreeMFError when the suffix is
     neither .stl nor .3mf, or the 3MF has no mesh object."""
-    return _meshes_and_names(path)[0]
+    return read_meshes_and_names(path)[0]
 
 
-def _meshes_and_names(path: StrPath) -> tuple[list[Mesh], list[str | None] | None]:
-    """read_meshes(`path`) with the name of each mesh object (`MeshObject.name`, the first
-    copy's), or None for the names when none has one (an STL never has)."""
+def read_meshes_and_names(path: StrPath) -> tuple[list[Mesh], list[str | None]]:
+    """read_meshes(`path`), and the name of each mesh object (`MeshObject.name`, the first
+    copy's; None when it has none, as for an STL): ready for swap_meshes' `names`."""
     suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
-        return [read_stl(path)], None
+        return [read_stl(path)], [None]
     if suffix != ".3mf":
         raise ThreeMFError(f"{path}: not an .stl or .3mf")
     units = _group_units(read_project_objects(path))  # its errors already name `path`
     if not units:
         raise ThreeMFError(f"{path}: no mesh objects")
-    names = [u.name for u in units]
-    return [u.mesh for u in units], names if any(n is not None for n in names) else None
+    return [u.mesh for u in units], [u.name for u in units]
 
 
 def _settings_spans(package: Package) -> _Parsed | None:

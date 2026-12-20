@@ -53,7 +53,6 @@ from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, StrPath, Thr
 from .mesh import PAINT_COLOR_ATTR, PAINT_SEAM_ATTR, Affine, Mesh, Vec, _add, _state_code, _sub, paint_color_code
 from .project import (
     _group_units,
-    _meshes_and_names,
     _metadata,
     _one_mesh_object,
     _parse_project,
@@ -61,6 +60,7 @@ from .project import (
     _slicer_package,
     _SwapUnit,
     read_mesh,
+    read_meshes_and_names,
 )
 from .scrub import _scrubbed_entries
 
@@ -758,7 +758,7 @@ def swap_meshes(
     project: StrPath,
     new: Sequence[Mesh],
     *,
-    names: Sequence[str] | None = None,
+    names: Sequence[str | None] | None = None,
     at: Sequence[XY | None] | None = None,
     layout: Layout = "row",
     seed: int | None = None,
@@ -771,9 +771,10 @@ def swap_meshes(
     new mesh, takes that object; the rest take the remaining objects by position, in build order
     (read_meshes' order), so duplicate names fall back to position. Each swapped object is fitted
     to its own placement and gets its own source_offset_*; its settings (extruder, overrides) are
-    kept, and its name set to `names[i]` when given: in model_settings.config (its part's name,
-    and its object's when the object holds no other part), else in the `name` attribute of its
-    <object>, where the slicer reads it on a plain 3MF. The report lists the objects in build
+    kept, and its name set to `names[i]` when given (None keeps the object's name and matches
+    no object): in model_settings.config (its part's name, and its object's when the object
+    holds no other part), else in the `name` attribute of its <object>, where the slicer reads it
+    on a plain 3MF. The report lists the objects in build
     order.
 
     New meshes beyond the project's objects are added, each cloned from the last object (its
@@ -822,8 +823,7 @@ def _swap_meshes_package(
 ) -> MultiSwapReport:
     """The whole of swap_meshes after its argument checks, minus the read: `new` swapped into the
     mesh objects of `package`, written back to `project` in place. put_3mfs hands it the package
-    its slicer detection already read, as put_3mf does with _swap_package. A None name in `names`
-    leaves that object's name as it is and matches no object by name."""
+    its slicer detection already read, as put_3mf does with _swap_package."""
     with _named(project):
         parsed = _parse_project(package)
         units = _group_units(parsed.objects)
@@ -881,9 +881,8 @@ def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
 
 def put_3mfs(new_3mf: StrPath, dst: StrPath) -> MultiSwapReport | None:
     """Writes the 3MF `new_3mf` to `dst`, like put_3mf but for several objects. When `dst` is an
-    existing slicer project, the meshes of `new_3mf` (read_meshes, with their names when it has
-    any) are swapped into it in place (swap_meshes: settings kept, objects added or removed to
-    match) and the MultiSwapReport is returned; objects of `new_3mf` without a name keep the name
+    existing slicer project, the meshes of `new_3mf` (read_meshes_and_names) are swapped into it
+    in place (swap_meshes: settings kept, objects added or removed to match) and the MultiSwapReport is returned; objects of `new_3mf` without a name keep the name
     of the object they replace, and match by position. Otherwise `dst` is replaced by a fresh copy
     of `new_3mf`, its bytes verbatim, and None is returned. A `dst` that exists but isn't a zip is
     a ThreeMFError, and is left untouched; so is one whose swap fails. `dst` is read once."""
@@ -891,7 +890,7 @@ def put_3mfs(new_3mf: StrPath, dst: StrPath) -> MultiSwapReport | None:
     if package is None:
         as_path(new_3mf).copy(as_path(dst), override=True)
         return None
-    meshes, names = _meshes_and_names(new_3mf)
+    meshes, names = read_meshes_and_names(new_3mf)
     return _swap_meshes_package(
         dst, package, meshes, names=names, at=None, layout="row", seed=None, gap=5.0, scrub=True
     )
