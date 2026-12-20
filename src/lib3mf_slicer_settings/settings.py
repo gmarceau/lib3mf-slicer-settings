@@ -19,7 +19,7 @@ from typing import TypeGuard
 import pydash as py_
 
 from ._zip import Package, read_package, write_package
-from .common import PROJECT_SETTINGS, StrPath, ThreeMFError, format_number, text_patches
+from .common import PROJECT_SETTINGS, StrPath, ThreeMFError, _line_indent, _named, format_number, text_patches
 from .section import Section
 from .sections import section_of
 
@@ -127,10 +127,8 @@ class ParsedSettings:
 def _parse(package: Package, project: StrPath) -> ParsedSettings:
     """The project's settings as loaded: the raw text (kept for the rewrite) and the settings
     parsed and validated to Stored."""
-    try:
+    with _named(project):
         text = package.text(PROJECT_SETTINGS)
-    except ThreeMFError as e:
-        raise ThreeMFError(f"{project}: {e}") from e
     if text is None:
         raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
     try:
@@ -309,9 +307,7 @@ def _rendered_value(text: str, start: int, end: int, value: Stored) -> str:
     if "\n" not in original:
         return json.dumps(value, ensure_ascii=False)
     eol = "\r\n" if "\r\n" in original else "\n"
-    line_start = text.rfind("\n", 0, start) + 1
-    line_prefix = text[line_start:start]  # '  "fan_max_speed": ' up to the value's first character
-    key_indent = line_prefix[: len(line_prefix) - len(line_prefix.lstrip(" \t"))]
+    key_indent = _line_indent(text, start)
     # the settings are flat, every key sits one indent level deep: its indentation is the unit
     rendered = json.dumps(value, indent=key_indent, ensure_ascii=False)
     first, *rest = rendered.split("\n")
@@ -347,9 +343,7 @@ def _added_members(
     key set is already in it), each inline on its own line indented like that last key, or on
     the same line when the object is written on one line."""
     last_start, last_end = max(spans.values())
-    line_start = text.rfind("\n", 0, last_start) + 1
-    prefix = text[line_start:last_start]  # '    "last_key": '
-    indent = prefix[: len(prefix) - len(prefix.lstrip(" \t"))]
+    indent = _line_indent(text, last_start)
     eol = "\r\n" if "\r\n" in text else "\n" if "\n" in text else ""
     sep = "," + (eol + indent if eol else " ")
     new = "".join(
@@ -374,11 +368,9 @@ def apply_print_settings(project: StrPath, settings: Mapping[str, SettingValue])
     carries the project's path."""
     package = read_package(project)
     parsed = _parse(package, project)
-    try:
+    with _named(project):
         _check_keys(parsed.config, settings)
         updated, report = _update_config(parsed.config, settings)
-    except ThreeMFError as e:
-        raise ThreeMFError(f"{project}: {e}") from e
     if report.changes:
         write_package(project, package, {PROJECT_SETTINGS: _rewritten(parsed.text, parsed.config, updated)})
     return report

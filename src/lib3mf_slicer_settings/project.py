@@ -10,13 +10,13 @@ order the slicer's object list shows).
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from ._xmledit import PROD_NS, RELS_NS, _entry, _parse_spans, _Parsed, _q, _Span, _xml
 from ._zip import Package, read_package
-from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, PROJECT_SETTINGS, StrPath, ThreeMFError, as_path
+from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, PROJECT_SETTINGS, StrPath, ThreeMFError, _named, as_path
 from .mesh import (
     _FILAMENT_OF_CODE,
     _SEAM_OF_CODE,
@@ -104,16 +104,14 @@ _Kind = Literal["mesh", "components", "empty"]
 
 
 def _mesh_objects(
-    model: ET.Element, name: str, spans: Mapping[ET.Element, _Span], wanted: Iterable[str]
-) -> list[_ParsedObject]:
+    model: ET.Element, name: str, spans: Mapping[ET.Element, _Span]
+) -> tuple[list[_ParsedObject], dict[str, _Kind]]:
     """Every object of the model `model` (parsed from the model file `name`, with the spans of its
-    meshes) that has a mesh. Malformed geometry is a ThreeMFError rather than a silent default —
-    an object without an id or with the id of another, a <vertex> without x/y/z or with a value
-    that is not a number, a <triangle> without v1/v2/v3 or with a value that is not an integer,
-    or an index outside the object's vertices — and so is an id in `wanted` — an object a build item or a component of the
-    root model names — that the file doesn't have, or that is neither a mesh object nor a parent
-    of one: the swap would have nothing to replace, and that is found out at parse time, not write
-    time. Every message names the object and its file."""
+    meshes) that has a mesh, and what each object id holds. Malformed geometry is a ThreeMFError
+    rather than a silent default — an object without an id or with the id of another, a <vertex>
+    without x/y/z or with a value that is not a number, a <triangle> without v1/v2/v3 or with a
+    value that is not an integer, or an index outside the object's vertices. Every message names
+    the object and its file."""
     found: list[_ParsedObject] = []
     kind: dict[str, _Kind] = {}
     for obj in model.iter(_q("object")):
@@ -140,12 +138,7 @@ def _mesh_objects(
         colors = _whole_triangle_marks(tris, PAINT_COLOR_ATTR, _FILAMENT_OF_CODE)
         seams = _whole_triangle_marks(tris, PAINT_SEAM_ATTR, _SEAM_OF_CODE)
         found.append(_ParsedObject(oid, Mesh(vertices, triangles, colors, seams), painted, spans[mesh], obj.get("name")))
-    for oid in sorted(wanted):
-        if oid not in kind:
-            raise ThreeMFError(f"object {oid} in {name} is not found")
-        if kind[oid] == "empty":
-            raise ThreeMFError(f"object {oid} in {name} has no <mesh> or <components>")
-    return found
+    return found, kind
 
 
 class _ChildKey(NamedTuple):
@@ -275,7 +268,13 @@ def _find_mesh_objects(
     placed: list[tuple[tuple[int, int], MeshObject]] = []
     for name in sorted(models):
         model, spans = models[name].tree, models[name].spans
-        for parsed in _mesh_objects(model, name, spans, wanted.get(name, set())):
+        found, kind = _mesh_objects(model, name, spans)
+        for oid in sorted(wanted.get(name, set())):
+            if oid not in kind:
+                raise ThreeMFError(f"object {oid} in {name} is not found")
+            if kind[oid] == "empty":
+                raise ThreeMFError(f"object {oid} in {name} has no <mesh> or <components>")
+        for parsed in found:
             for placement in _placements(parsed, name, graph):
                 shown = _shown_name(names, placement.parent, parsed.id)
                 placed_obj = MeshObject(
@@ -368,11 +367,9 @@ def read_project_objects(path: StrPath) -> list[MeshObject]:
     or that names an object a model file doesn't have, or one with neither a mesh nor components,
     is a ThreeMFError."""
     package = read_package(path)
-    try:
+    with _named(path):
         models, graph = _parse_models(package.contents)
         return _find_mesh_objects(models, graph, _settings_names(package.contents))
-    except ThreeMFError as e:
-        raise ThreeMFError(f"{path}: {e}") from e
 
 
 def _slicer_package(path: StrPath, *, strict: bool = False) -> Package | None:
@@ -505,15 +502,22 @@ def read_meshes(path: StrPath) -> list[Mesh]:
     its local coordinates, with its `paint_color` and `paint_seam` paint like read_mesh's. Copies
     of one mesh object give one mesh. An STL gives one mesh. ThreeMFError when the suffix is
     neither .stl nor .3mf, or the 3MF has no mesh object."""
+    return _meshes_and_names(path)[0]
+
+
+def _meshes_and_names(path: StrPath) -> tuple[list[Mesh], list[str | None] | None]:
+    """read_meshes(`path`) with the name of each mesh object (`MeshObject.name`, the first
+    copy's), or None for the names when none has one (an STL never has)."""
     suffix = as_path(path).suffix.lower()
     if suffix == ".stl":
-        return [read_stl(path)]
+        return [read_stl(path)], None
     if suffix != ".3mf":
         raise ThreeMFError(f"{path}: not an .stl or .3mf")
     units = _group_units(read_project_objects(path))  # its errors already name `path`
     if not units:
         raise ThreeMFError(f"{path}: no mesh objects")
-    return [unit.mesh for unit in units]
+    names = [u.name for u in units]
+    return [u.mesh for u in units], names if any(n is not None for n in names) else None
 
 
 def _settings_spans(package: Package) -> _Parsed | None:
@@ -538,8 +542,6 @@ def read_mesh(path: StrPath) -> Mesh:
         return read_stl(path)
     if suffix == ".3mf":
         objects = read_project_objects(path)  # its errors already name `path`
-        try:
+        with _named(path):
             return _one_mesh_object(objects).mesh
-        except ThreeMFError as e:
-            raise ThreeMFError(f"{path}: {e}") from e
     raise ThreeMFError(f"{path}: not an .stl or .3mf")

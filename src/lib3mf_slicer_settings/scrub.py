@@ -127,21 +127,22 @@ def _utf8_entries(package: Package, texts: Mapping[str, str] = {}) -> Iterator[t
 
 def _scrubbed_entries(
     package: Package, texts: Mapping[str, str], added: Mapping[str, str] = {}
-) -> tuple[dict[str, str], int]:
-    """The entries of `package`, and the entries `added` to it (name to text), whose text holds an
-    absolute path, those paths cut to bare file names (an entry `texts` rewrites is scrubbed as it
-    now stands), and how many paths were cut. The names of the added entries are entries of the
-    3MF too, never paths to cut. Only the changed entries are returned, for the caller to merge
-    over `texts` and `added`."""
-    scrubbed: dict[str, str] = {}
+) -> tuple[dict[str, str], dict[str, str], int]:
+    """`texts` (the entries of `package` to rewrite, name to text) and `added` (the entries to
+    add), with every entry of `package`, as `texts` leaves it, whose text holds an absolute path
+    joined to the first, and those paths cut to bare file names in both; and how many paths were
+    cut. The names of the added entries are entries of the 3MF too, never paths to cut."""
+    scrubbed = dict(texts)
+    scrubbed_added = dict(added)
     changed = 0
     parts = frozenset(package.contents) | frozenset(added)
-    for name, text in [*_utf8_entries(package, texts), *added.items()]:
-        patched, paths = _scrubbed_text(text, parts)
-        if paths:
-            scrubbed[name] = patched
-            changed += len(paths)
-    return scrubbed, changed
+    for out, entries in ((scrubbed, _utf8_entries(package, texts)), (scrubbed_added, added.items())):
+        for name, text in entries:
+            patched, paths = _scrubbed_text(text, parts)
+            if paths:
+                out[name] = patched
+                changed += len(paths)
+    return scrubbed, scrubbed_added, changed
 
 
 class PrivatePath(NamedTuple):
@@ -173,7 +174,7 @@ def scrub_paths(path: StrPath) -> int:
     scrub can cut (entries that are not UTF-8 text are skipped by both). Returns how many were
     replaced (0: the file is left untouched)."""
     package = read_package(path)
-    texts, changed = _scrubbed_entries(package, {})
+    texts, _, changed = _scrubbed_entries(package, {})
     if changed:
         write_package(path, package, texts)
     return changed

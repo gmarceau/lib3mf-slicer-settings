@@ -49,10 +49,11 @@ from ._xmledit import (
     _XmlEdit,
 )
 from ._zip import Package, read_package, write_package
-from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, StrPath, ThreeMFError, as_path, format_number
+from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, StrPath, ThreeMFError, _named, as_path, format_number
 from .mesh import PAINT_COLOR_ATTR, PAINT_SEAM_ATTR, Affine, Mesh, Vec, _add, _state_code, _sub, paint_color_code
 from .project import (
     _group_units,
+    _meshes_and_names,
     _metadata,
     _one_mesh_object,
     _parse_project,
@@ -60,8 +61,6 @@ from .project import (
     _slicer_package,
     _SwapUnit,
     read_mesh,
-    read_meshes,
-    read_project_objects,
 )
 from .scrub import _scrubbed_entries
 
@@ -134,7 +133,7 @@ def _xy_equivalent(a: Affine, b: Affine) -> bool:
     """Whether `a` and `b` place an object the same way, up to a shift in the XY plane: the same
     rotation and scale, and the same height."""
     return (
-        all(abs(x - y) <= PLACEMENT_TOLERANCE for x, y in zip(a.m[:9], b.m[:9]))
+        all(abs(x - y) <= PLACEMENT_TOLERANCE for x, y in zip(a.linear().m, b.linear().m))
         and abs(a.m[11] - b.m[11]) <= PLACEMENT_TOLERANCE
     )
 
@@ -147,13 +146,11 @@ def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool 
     ThreeMFError, named with `project`, when the swap cannot be computed (not exactly one mesh
     object, placements differing by more than an XY shift) or rendered (a model file or
     model_settings.config that is not UTF-8)."""
-    try:
+    with _named(project):
         parsed = _parse_project(package)
         _one_mesh_object(parsed.objects)
         (unit,) = _group_units(parsed.objects)
         edits, report, _ = _swap_edits(parsed, unit, new, None)
-    except ThreeMFError as e:
-        raise ThreeMFError(f"{project}: {e}") from e
     _write_edits(project, package, edits, scrub=scrub)
     return report
 
@@ -162,15 +159,11 @@ def _write_edits(project: StrPath, package: Package, edits: _PackageEdits, *, sc
     """Renders `edits` over `package` (`_render_edits`), scrubs absolute paths unless `scrub` is
     False, and writes the result to `project` in place. ThreeMFError, named with `project`, when
     an entry to edit is missing or is not UTF-8; nothing is written then."""
-    try:
+    with _named(project):
         texts = _render_edits(package, edits.edits)
-    except ThreeMFError as e:
-        raise ThreeMFError(f"{project}: {e}") from e
     added = edits.add
     if scrub:
-        scrubbed, _ = _scrubbed_entries(package, texts, added)
-        texts = {**texts, **{name: text for name, text in scrubbed.items() if name not in added}}
-        added = {name: scrubbed.get(name, text) for name, text in added.items()}
+        texts, added, _ = _scrubbed_entries(package, texts, added)
     texts = {name: text for name, text in texts.items() if name not in edits.remove}  # a removed entry isn't written
     write_package(project, package, texts, add=added, remove=edits.remove)
 
@@ -231,7 +224,7 @@ class _Match:
 
 # ---------------------------------------------------------------- several objects: the slices
 #
-# swap_meshes in steps, each a pure function from what the parse found to edits (`_XmlEdit`) and
+# swap_meshes in steps, each a function from what the parse found to edits (`_XmlEdit`) and
 # entries to add or remove: match the units with the new meshes; for each matched pair, the
 # swap of its <mesh> and its records (source_offset_*, names); for each removed unit, the removal
 # of its elements and files; for each added mesh, a clone of the last template unit, placed by
@@ -556,7 +549,7 @@ def _template(project: _Project, unit: _SwapUnit) -> _Template:
         unit,
         parent_id,
         min(last.world.apply(v)[2] for v in unit.mesh.vertices),
-        Affine((*last.world.m[:9], 0.0, 0.0, 0.0)),
+        last.world.linear(),
         root_prefix,
         mesh_object,
         settings_block,
@@ -579,7 +572,7 @@ def _placed(t: _Template, a: _Added) -> tuple[Mesh, Affine]:
     turns it like the template, centres it at `a.xy` and stands it at the template's lowest Z."""
     local, (lo, hi) = _centred(t, a.mesh)
     shift = (a.xy[0] - (lo[0] + hi[0]) / 2, a.xy[1] - (lo[1] + hi[1]) / 2, t.lowest - lo[2])
-    return local, Affine((*t.linear.m[:9], *shift))
+    return local, t.linear.shifted(shift)
 
 
 def _model_file_text(project: _Project, t: _Template, a: _Added, mesh: Mesh, name: str | None) -> str:
@@ -702,16 +695,17 @@ def _add_edits(project: _Project, t: _Template, added: Sequence[_Added]) -> tupl
         shown = a.name if a.name is not None else t.unit.name
         reports.append(SwapReport(1, None, a.mesh.size(), False, shown, True))
 
-    _rel_edits(project, ["/" + a.ids.file for a in added], edits)
-    return _PackageEdits(edits, add, []), reports
+    package_edits = _PackageEdits(edits, add, [])
+    package_edits.merge(_rel_edits(project, ["/" + a.ids.file for a in added]))
+    return package_edits, reports
 
 
 _MODEL_REL_TYPE = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
 
 
-def _rel_edits(project: _Project, targets: Sequence[str], edits: dict[str, list[_XmlEdit]]) -> None:
-    """Adds a rel for each of `targets` (new model files) to 3D/_rels/3dmodel.model.rels: a copy
-    of its last <Relationship> with a fresh Id, after it."""
+def _rel_edits(project: _Project, targets: Sequence[str]) -> _PackageEdits:
+    """The edits that add a rel for each of `targets` (new model files) to
+    3D/_rels/3dmodel.model.rels: a copy of its last <Relationship> with a fresh Id, after it."""
     rels = project.package.contents[MODEL_RELS]
     assert project.rels is not None  # the slicer layout has one
     rel_root, rel_spans = project.rels.tree, project.rels.spans
@@ -719,6 +713,7 @@ def _rel_edits(project: _Project, targets: Sequence[str], edits: dict[str, list[
     used = {r.get("Id", "") for r in existing}
     n = len(existing)
     element = rel_spans[existing[-1]].element(rels)
+    inserts: list[_XmlEdit] = []
     for target in targets:
         n += 1
         while f"rel-{n}" in used:
@@ -730,7 +725,8 @@ def _rel_edits(project: _Project, targets: Sequence[str], edits: dict[str, list[
             _SetAttribute(_whole(element), "Type", _MODEL_REL_TYPE),
         ]
         rel = _apply_edits(element, rel_edits, MODEL_RELS)
-        edits.setdefault(MODEL_RELS, []).append(_InsertAfter(rel_spans[existing[-1]], rel))
+        inserts.append(_InsertAfter(rel_spans[existing[-1]], rel))
+    return _PackageEdits({MODEL_RELS: inserts}, {}, [])
 
 
 def _block_edits(element: bytes, template: _SwapUnit, a: _Added, root_id: str) -> list[_XmlEdit]:
@@ -823,7 +819,7 @@ def _swap_meshes_package(
     mesh objects of `package`, written back to `project` in place. put_3mfs hands it the package
     its slicer detection already read, as put_3mf does with _swap_package. A None name in `names`
     leaves that object's name as it is and matches no object by name."""
-    try:
+    with _named(project):
         parsed = _parse_project(package)
         units = _group_units(parsed.objects)
         if not units:
@@ -858,8 +854,6 @@ def _swap_meshes_package(
             edits, added_reports = _add_edits(parsed, template, added)
             gathered.merge(edits)
             reports += added_reports
-    except ThreeMFError as e:
-        raise ThreeMFError(f"{project}: {e}") from e
     _write_edits(project, package, gathered, scrub=scrub)
     return MultiSwapReport(tuple(reports), len(match.added), len(match.removed))
 
@@ -896,15 +890,3 @@ def put_3mfs(new_3mf: StrPath, dst: StrPath) -> MultiSwapReport | None:
     return _swap_meshes_package(
         dst, package, meshes, names=names, at=None, layout="row", seed=None, gap=5.0, scrub=True
     )
-
-
-def _meshes_and_names(path: StrPath) -> tuple[list[Mesh], list[str | None] | None]:
-    """read_meshes(`path`) with the name of each mesh object (`MeshObject.name`, the first
-    copy's), or None for the names when none has one (an STL never has)."""
-    if as_path(path).suffix.lower() != ".3mf":
-        return read_meshes(path), None
-    units = _group_units(read_project_objects(path))
-    if not units:
-        raise ThreeMFError(f"{path}: no mesh objects")
-    names = [u.name for u in units]
-    return [u.mesh for u in units], names if any(n is not None for n in names) else None

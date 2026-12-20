@@ -212,6 +212,14 @@ class Affine:
             raise ThreeMFError(f"bad transform {text!r}")
         return Affine(values)
 
+    def linear(self) -> Affine:
+        """The rotation and scale of this transform, without its shift."""
+        return Affine((*self.m[:9], 0.0, 0.0, 0.0))
+
+    def shifted(self, t: Vec) -> Affine:
+        """This rotation and scale, then the shift `t`."""
+        return Affine((*self.m[:9], *t))
+
     def apply(self, p: Vec) -> Vec:
         """The image of the point `p`."""
         m = self.m

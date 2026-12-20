@@ -4,7 +4,8 @@ splicing."""
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 
 from plumbum import local
 from plumbum.path.local import LocalPath
@@ -25,6 +26,21 @@ MODEL_RELS = "3D/_rels/3dmodel.model.rels"
 
 class ThreeMFError(Exception):
     """The only exception the library raises: a 3MF that isn't what it should be, or a bad setting."""
+
+
+@contextmanager
+def _named(path: StrPath) -> Iterator[None]:
+    """A ThreeMFError raised inside has its message prefixed with `path`."""
+    try:
+        yield
+    except ThreeMFError as e:
+        raise ThreeMFError(f"{path}: {e}") from e
+
+
+def _line_indent(text: str, at: int) -> str:
+    """The spaces and tabs that start the line of `text` holding position `at`."""
+    line = text[text.rfind("\n", 0, at) + 1 : at]
+    return line[: len(line) - len(line.lstrip(" \t"))]
 
 
 def as_path(path: StrPath) -> LocalPath:
