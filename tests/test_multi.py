@@ -12,7 +12,7 @@ from plumbum.path.local import LocalPath
 from lib3mf_slicer_settings.common import ThreeMFError
 from lib3mf_slicer_settings.mesh import Mesh, Vec
 from lib3mf_slicer_settings.project import read_mesh, read_meshes, read_meshes_and_names, read_project_objects
-from lib3mf_slicer_settings.swap import put_3mfs, swap_mesh, swap_meshes
+from lib3mf_slicer_settings.swap import Copied, Swapped, put_3mfs, swap_mesh, swap_meshes
 from lib3mf_slicer_settings.testing import (
     MODEL_HEAD,
     PUFF_KIT_PLACEMENT,
@@ -856,9 +856,11 @@ def test_put_3mfs_adds_the_sources_extra_objects(tmp: LocalPath) -> None:
     named_project(project, TWO[:1])
     before = zip_entries(project)
 
-    report = put_3mfs(source, project)
+    put = put_3mfs(source, project)
 
-    assert report is not None and (report.added, report.removed) == (2, 0)
+    assert isinstance(put, Swapped)
+    report = put.report
+    assert (report.added, report.removed) == (2, 0)
     assert [(r.name, r.added) for r in report.objects] == [("alpha", False), ("beta", True), ("wide", True)]
     assert [m.size() for m in read_meshes(project)] == [(2, 2, 2), (4, 6, 8), (10, 20, 30)]
     assert [o.name for o in read_project_objects(project)] == ["alpha", "beta", "wide"]
@@ -872,9 +874,11 @@ def test_put_3mfs_removes_the_projects_extra_objects(tmp: LocalPath) -> None:
     named_project(source, [(B, IDENTITY_AT.format(x=0, y=0, z=4), "beta")])
     named_project(project, TWO)
 
-    report = put_3mfs(source, project)
+    put = put_3mfs(source, project)
 
-    assert report is not None and (report.added, report.removed) == (0, 1)
+    assert isinstance(put, Swapped)
+    report = put.report
+    assert (report.added, report.removed) == (0, 1)
     assert [r.name for r in report.objects] == ["beta"]  # matched by name, not position: alpha goes
     assert read_meshes(project) == [B]
     assert [o.name for o in read_project_objects(project)] == ["beta"]
@@ -886,8 +890,8 @@ def test_put_3mfs_copies_a_plain_or_missing_dst_fresh(tmp: LocalPath) -> None:
     named_project(source, TWO)
     plain = tmp / "plain.3mf"
     plain_3mf(plain, A)
-    assert put_3mfs(source, plain) is None
-    assert put_3mfs(source, tmp / "fresh.3mf") is None
+    assert put_3mfs(source, plain) == Copied()
+    assert put_3mfs(source, tmp / "fresh.3mf") == Copied()
     assert plain.read(mode="rb") == source.read(mode="rb") == (tmp / "fresh.3mf").read(mode="rb")
 
     not_zip = tmp / "not_zip.3mf"
@@ -909,16 +913,17 @@ def test_put_3mfs_takes_names_from_a_plain_source(tmp: LocalPath) -> None:
     )
     named_project(project, TWO)
 
-    report = put_3mfs(source, project)
+    put = put_3mfs(source, project)
 
-    assert report is not None
+    assert isinstance(put, Swapped)
+    report = put.report
     assert [(r.name, r.new_size) for r in report.objects] == [("alpha", (1, 2, 3)), ("beta", (10, 10, 10))]
     assert [m.size() for m in read_meshes(project)] == [(1, 2, 3), (10, 10, 10)]
     assert [o.name for o in read_project_objects(project)] == ["alpha", "beta"]
 
     stl = tmp / "part.stl"  # an STL has no names: matched by position
     binary_stl(stl, big)
-    stl_report = put_3mfs(stl, project)
-    assert stl_report is not None and stl_report.removed == 1
+    stl_put = put_3mfs(stl, project)
+    assert isinstance(stl_put, Swapped) and stl_put.report.removed == 1
     assert [m.size() for m in read_meshes(project)] == [(10, 10, 10)]
     assert [o.name for o in read_project_objects(project)] == ["alpha"]

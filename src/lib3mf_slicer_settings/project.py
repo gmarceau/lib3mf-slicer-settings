@@ -372,30 +372,20 @@ def read_project_objects(path: StrPath) -> list[MeshObject]:
         return _find_mesh_objects(models, graph, _settings_names(package.contents))
 
 
-def _slicer_package(path: StrPath, *, strict: bool = False) -> Package | None:
-    """The package read from `path` when it is a slicer project — its zip holds
-    Metadata/project_settings.config, the entry the supported slicers keep their settings in, the
-    one rule settings.py's _parse applies before reading them — and None otherwise. The one
-    detection is_slicer_project and put_3mf share: the predicate is `is not None`, and put_3mf
-    swaps the package it was handed instead of reading `path` a second time. A missing `path` is
-    not a slicer project (None); a `path` that exists but cannot be read as a zip is a
-    ThreeMFError when `strict` — put_3mf must refuse it rather than silently overwrite the file
-    with a fresh copy — and None otherwise, is_slicer_project just answering False."""
-    if not as_path(path).exists():
-        return None
-    try:
-        package = read_package(path)
-    except ThreeMFError:
-        if strict:
-            raise
-        return None
-    return package if PROJECT_SETTINGS in package.contents else None
+def _holds_project_settings(path: StrPath) -> bool:
+    """Whether the zip at `path` holds Metadata/project_settings.config, where the supported
+    slicers keep their settings: the one rule for a slicer project. ThreeMFError when `path`
+    can't be read as a zip."""
+    return PROJECT_SETTINGS in read_package(path).contents
 
 
 def is_slicer_project(path: StrPath) -> bool:
     """Whether `path` is a 3MF saved by a slicer, i.e. it carries Metadata/project_settings.config
     (False if the file is missing, is not a zip, or is a plain 3MF without settings)."""
-    return _slicer_package(path) is not None
+    try:
+        return as_path(path).exists() and _holds_project_settings(path)
+    except ThreeMFError:
+        return False
 
 
 def _one_mesh_object(objects: list[MeshObject]) -> MeshObject:

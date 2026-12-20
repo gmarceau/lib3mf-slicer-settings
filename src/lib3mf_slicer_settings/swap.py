@@ -21,14 +21,15 @@ objects beyond the new meshes are removed with their copies and records. The out
 `MultiSwapReport`: one `SwapReport` per object, and the counts added and removed. Thumbnails and
 the bounding boxes of Metadata/plate_N.json are not redrawn: they stay as they were until the
 slicer saves the project again. `put_3mf` and `put_3mfs` install a generated 3MF at a path, with
-`swap_mesh` and `swap_meshes` when a slicer project is already there.
+`swap_mesh` and `swap_meshes` when a slicer project is already there (`Swapped`), else as a
+fresh copy (`Copied`).
 """
 
 from __future__ import annotations
 
 import uuid
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -57,7 +58,7 @@ from .project import (
     _one_mesh_object,
     _parse_project,
     _Project,
-    _slicer_package,
+    _holds_project_settings,
     _SwapUnit,
     read_mesh,
     read_meshes_and_names,
@@ -140,23 +141,6 @@ def _xy_equivalent(a: Affine, b: Affine) -> bool:
     )
 
 
-def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool = True) -> SwapReport:
-    """The whole swap of one object, minus the read: `new` swapped into the one mesh object of
-    `package` (`_swap_edits`, the code swap_meshes runs for each object), rendered, scrubbed, and
-    written back to `project` in place. swap_mesh reads `project` and calls this; put_3mf hands
-    it the package its slicer detection already read, so dst is read once per write, not twice.
-    ThreeMFError, named with `project`, when the swap cannot be computed (not exactly one mesh
-    object, placements differing by more than an XY shift) or rendered (a model file or
-    model_settings.config that is not UTF-8)."""
-    with _named(project):
-        parsed = _parse_project(package)
-        _one_mesh_object(parsed.objects)
-        (unit,) = _group_units(parsed.objects)
-        edits, report, _ = _swap_edits(parsed, unit, new, None)
-    _write_edits(project, package, edits, scrub=scrub)
-    return report
-
-
 def _write_edits(project: StrPath, package: Package, edits: _PackageEdits, *, scrub: bool) -> None:
     """Renders `edits` over `package` (`_render_edits`), scrubs absolute paths unless `scrub` is
     False, and writes the result to `project` in place. ThreeMFError, named with `project`, when
@@ -179,13 +163,20 @@ def swap_mesh(project: StrPath, new: Mesh, *, scrub: bool = True) -> SwapReport:
     keeps the old lowest world Z (on the bed). Copies of one object (several build items or
     components for it) share the fitted mesh, and count one each in the report. The old mesh's
     paint is dropped (SwapReport.dropped_paint); `new.colors` and `new.seams`, if any, are written
-    as each triangle's `paint_color` and `paint_seam`. Raises
-    ThreeMFError when the 3MF has no mesh objects, it holds several mesh objects (read_mesh's
-    rule: e.g. a part cut in two, or a part added — the file is left untouched), the placements of one object differ by more than an XY
-    shift (a copy at another height, or rotated or scaled: one fitted mesh can't serve them —
+    as each triangle's `paint_color` and `paint_seam`. Raises ThreeMFError, the file left
+    untouched, when the 3MF has no mesh objects, it holds several mesh objects (read_mesh's rule:
+    e.g. a part cut in two, or a part added), the placements of one object differ by more than an
+    XY shift (a copy at another height, or rotated or scaled: one fitted mesh can't serve them —
     re-import the STL in the slicer instead), or a model file to change is not UTF-8 text.
     Unless `scrub` is False, its absolute paths are cut to bare file names, like `scrub_paths`."""
-    return _swap_package(project, read_package(project), new, scrub=scrub)
+    package = read_package(project)
+    with _named(project):
+        parsed = _parse_project(package)
+        _one_mesh_object(parsed.objects)
+        (unit,) = _group_units(parsed.objects)
+        edits, report, _ = _swap_edits(parsed, unit, new, None)
+    _write_edits(project, package, edits, scrub=scrub)
+    return report
 
 
 # ---------------------------------------------------------------- several objects: shared parts
@@ -774,8 +765,7 @@ def swap_meshes(
     kept, and its name set to `names[i]` when given (None keeps the object's name and matches
     no object): in model_settings.config (its part's name, and its object's when the object
     holds no other part), else in the `name` attribute of its <object>, where the slicer reads it
-    on a plain 3MF. The report lists the objects in build
-    order.
+    on a plain 3MF. The report lists the objects in build order.
 
     New meshes beyond the project's objects are added, each cloned from the last object (its
     settings, rotation and plate), its centre at `at[i]` (x, y on the bed) when given — `at` has
@@ -783,13 +773,14 @@ def swap_meshes(
     mesh to `layout` — else placed by `layout` with `gap` between objects: "row" to the right of
     the rightmost object, "random" at spots drawn from `seed` inside the bed (printable_area of
     the project settings, else 256 x 256 mm) clear of every other object, or in the row when no
-    such spots are found. The slicer can re-arrange them. Objects beyond
-    the new meshes are removed, with all their copies and records. Adding or removing needs the
-    slicer's layout (each mesh in a model file of its own, placed by a parent); a plain 3MF
-    only swaps N meshes for N. Thumbnails are left as they are. Unless `scrub` is False, absolute paths are cut to bare file names, like `scrub_paths`.
-    ThreeMFError, the file left untouched, when `new` is empty, `names` or `at` has the wrong
-    length, `layout` is unknown, the 3MF has no mesh object, an object's copies differ by more than an XY
-    shift, or the counts differ in a 3MF not in the slicer's layout."""
+    such spots are found. The slicer can re-arrange them. Objects beyond the new meshes are
+    removed, with all their copies and records. Adding or removing needs the slicer's layout
+    (each mesh in a model file of its own, placed by a parent); a plain 3MF only swaps N meshes
+    for N. Thumbnails are left as they are. Unless `scrub` is False, absolute paths are cut to
+    bare file names, like `scrub_paths`. ThreeMFError, the file left untouched, when `new` is
+    empty, `names` or `at` has the wrong length, `layout` is unknown, the 3MF has no mesh object,
+    an object's copies differ by more than an XY shift, or the counts differ in a 3MF not in the
+    slicer's layout."""
     if not new:
         raise ThreeMFError(f"{project}: no meshes to swap in")
     if names is not None and len(names) != len(new):
@@ -798,32 +789,7 @@ def swap_meshes(
         raise ThreeMFError(f"{project}: {len(at)} positions (at) for {len(new)} meshes")
     if layout not in ("row", "random"):
         raise ThreeMFError(f"{project}: unknown layout {layout!r} (row or random)")
-    return _swap_meshes_package(
-        project, read_package(project), new, names=names, at=at, layout=layout, seed=seed, gap=gap, scrub=scrub
-    )
-
-
-def _slicer_layout(unit: _SwapUnit) -> bool:
-    """Whether `unit`'s mesh lives in a model file of its own and every copy is placed by a
-    parent: the only layout swap_meshes adds or removes objects in."""
-    return unit.file != DEFAULT_ROOT_MODEL and all(p.parent is not None for p in unit.placements)
-
-
-def _swap_meshes_package(
-    project: StrPath,
-    package: Package,
-    new: Sequence[Mesh],
-    *,
-    names: Sequence[str | None] | None,
-    at: Sequence[XY | None] | None,
-    layout: Layout,
-    seed: int | None,
-    gap: float,
-    scrub: bool,
-) -> MultiSwapReport:
-    """The whole of swap_meshes after its argument checks, minus the read: `new` swapped into the
-    mesh objects of `package`, written back to `project` in place. put_3mfs hands it the package
-    its slicer detection already read, as put_3mf does with _swap_package."""
+    package = read_package(project)
     with _named(project):
         parsed = _parse_project(package)
         units = _group_units(parsed.objects)
@@ -863,34 +829,59 @@ def _swap_meshes_package(
     return MultiSwapReport(tuple(reports), len(match.removed))
 
 
-def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
-    """Writes the 3MF `new_3mf` to `dst`. When `dst` is an existing slicer project, only its mesh
-    is swapped in place (swap_mesh, settings kept) and its SwapReport is returned; `new_3mf` is
-    read for the swap (read_mesh), so it must be an STL or 3MF holding one mesh object (placed
-    any number of times). A project that holds several mesh objects (a part cut in two, a part
-    added) is refused with a ThreeMFError, and left untouched. Otherwise `dst` is replaced by a fresh copy of `new_3mf` — its bytes verbatim, not
-    validated — and None is returned. A `dst` that exists but isn't a zip is a ThreeMFError, and
-    is left untouched. `dst` is read once: the package the slicer detection read is the one
-    swapped, not a second read's."""
-    package = _slicer_package(dst, strict=True)
-    if package is not None:
-        return _swap_package(dst, package, read_mesh(new_3mf))
+def _slicer_layout(unit: _SwapUnit) -> bool:
+    """Whether `unit`'s mesh lives in a model file of its own and every copy is placed by a
+    parent: the only layout swap_meshes adds or removes objects in."""
+    return unit.file != DEFAULT_ROOT_MODEL and all(p.parent is not None for p in unit.placements)
+
+
+# ---------------------------------------------------------------- put_3mf(s)
+
+
+@dataclass(frozen=True)
+class Swapped[R]:
+    """put_3mf(s) found a slicer project at dst and swapped the new meshes into it."""
+
+    report: R
+    """swap_mesh's SwapReport (put_3mf) or swap_meshes' MultiSwapReport (put_3mfs)."""
+
+
+@dataclass(frozen=True)
+class Copied:
+    """put_3mf(s) wrote a fresh copy of the new 3MF to dst: there was no slicer project there."""
+
+
+def _put[R](new_3mf: StrPath, dst: StrPath, swap: Callable[[], R]) -> Swapped[R] | Copied:
+    """`swap()` when `dst` is a slicer project, else `new_3mf` copied to `dst`. A `dst` that
+    exists but isn't a zip is a ThreeMFError, and is left untouched."""
+    if as_path(dst).exists() and _holds_project_settings(dst):
+        return Swapped(swap())
     as_path(new_3mf).copy(as_path(dst), override=True)
-    return None
+    return Copied()
 
 
-def put_3mfs(new_3mf: StrPath, dst: StrPath) -> MultiSwapReport | None:
+def put_3mf(new_3mf: StrPath, dst: StrPath) -> Swapped[SwapReport] | Copied:
+    """Writes the 3MF `new_3mf` to `dst`. When `dst` is an existing slicer project, only its mesh
+    is swapped in place (swap_mesh, settings kept): Swapped, with its SwapReport. `new_3mf` is
+    then read with read_mesh, so it must be an STL or 3MF holding one mesh object (placed any
+    number of times); a project that holds several mesh objects (a part cut in two, a part
+    added) is refused with a ThreeMFError, and left untouched. Otherwise `dst` is replaced by a
+    fresh copy of `new_3mf`, its bytes verbatim: Copied. A `dst` that exists but isn't a zip is a
+    ThreeMFError, and is left untouched."""
+    return _put(new_3mf, dst, lambda: swap_mesh(dst, read_mesh(new_3mf)))
+
+
+def put_3mfs(new_3mf: StrPath, dst: StrPath) -> Swapped[MultiSwapReport] | Copied:
     """Writes the 3MF `new_3mf` to `dst`, like put_3mf but for several objects. When `dst` is an
     existing slicer project, the meshes of `new_3mf` (read_meshes_and_names) are swapped into it
-    in place (swap_meshes: settings kept, objects added or removed to match) and the MultiSwapReport is returned; objects of `new_3mf` without a name keep the name
-    of the object they replace, and match by position. Otherwise `dst` is replaced by a fresh copy
-    of `new_3mf`, its bytes verbatim, and None is returned. A `dst` that exists but isn't a zip is
-    a ThreeMFError, and is left untouched; so is one whose swap fails. `dst` is read once."""
-    package = _slicer_package(dst, strict=True)
-    if package is None:
-        as_path(new_3mf).copy(as_path(dst), override=True)
-        return None
-    meshes, names = read_meshes_and_names(new_3mf)
-    return _swap_meshes_package(
-        dst, package, meshes, names=names, at=None, layout="row", seed=None, gap=5.0, scrub=True
-    )
+    in place (swap_meshes with its defaults: settings kept, objects added or removed to match):
+    Swapped, with the MultiSwapReport. Objects of `new_3mf` without a name keep the name of the
+    object they replace, and match by position. Otherwise `dst` is replaced by a fresh copy of
+    `new_3mf`, its bytes verbatim: Copied. A `dst` that exists but isn't a zip is a ThreeMFError,
+    and is left untouched; so is one whose swap fails."""
+
+    def swap() -> MultiSwapReport:
+        meshes, names = read_meshes_and_names(new_3mf)
+        return swap_meshes(dst, meshes, names=names)
+
+    return _put(new_3mf, dst, swap)

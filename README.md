@@ -46,7 +46,8 @@ Requires Python 3.12+.
 
 ```python
 from lib3mf_slicer_settings import (
-    Mesh, is_slicer_project, private_paths, put_3mf, read_mesh, scrub_paths, swap_mesh,
+    Copied, Mesh, Swapped, is_slicer_project, private_paths, put_3mf, read_mesh, scrub_paths,
+    swap_mesh,
 )
 
 # Put a fresh OpenSCAD export into the project saved by the slicer; its settings are kept.
@@ -58,10 +59,13 @@ m = read_mesh("hanger.stl")
 swap_mesh("hanger_print.3mf", Mesh(m.vertices, m.triangles, [2 if m.vertices[a][2] > 10 else 0 for a, _, _ in m.triangles]))
 
 # Or: install a freshly generated 3MF at a path. A slicer project there keeps its settings, only
-# its mesh is swapped; anything else is written as a fresh copy of the file (the report is None
-# then).
-if (report := put_3mf("build/hanger.3mf", "hanger_print.3mf")) is not None:
-    print(report.copies, report.new_size, report.dropped_paint)
+# its mesh is swapped (Swapped, with the report); anything else is written as a fresh copy of the
+# file (Copied).
+match put_3mf("build/hanger.3mf", "hanger_print.3mf"):
+    case Swapped(report):
+        print(report.copies, report.new_size, report.dropped_paint)
+    case Copied():
+        print("fresh copy")
 
 # Before publishing a project:
 scrub_paths("hanger_print.3mf")        # -> how many source paths were cut down
@@ -135,7 +139,7 @@ meshes, names = read_meshes_and_names("build/kit.3mf")
 swap_meshes("kit_print.3mf", meshes, names=names)
 
 # Or: install a freshly generated multi-object 3MF at a path, like put_3mf.
-report = put_3mfs("build/kit.3mf", "kit_print.3mf")   # MultiSwapReport, or None for a fresh copy
+put = put_3mfs("build/kit.3mf", "kit_print.3mf")   # Swapped(MultiSwapReport), or Copied()
 ```
 
 A *mesh object* is one mesh of the project. Its copies (the same object placed several times)
@@ -170,7 +174,7 @@ object.
   save.
 - `put_3mfs(new_3mf, dst)` reads the meshes of `new_3mf` with their names, and calls
   `swap_meshes` on `dst` when it is a slicer project; otherwise it writes a fresh copy of
-  `new_3mf` there and returns None. `put_3mf` stays one-object.
+  `new_3mf` there and returns `Copied()`. `put_3mf` stays one-object.
 - On error (`ThreeMFError`: no meshes, `names` or `at` of the wrong length, copies of one object
   that differ by more than an XY shift) the file is left untouched.
 

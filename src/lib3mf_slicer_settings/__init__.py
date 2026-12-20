@@ -8,13 +8,14 @@ from .project import MeshObject, is_slicer_project, read_mesh, read_meshes, read
 from .scrub import PrivatePath, private_paths, scrub_paths
 from .section import Section
 from .settings import Change, SettingsReport, SettingValue, Stored, apply_print_settings, read_print_settings
-from .swap import MultiSwapReport, SwapReport, put_3mf, put_3mfs, swap_mesh, swap_meshes
+from .swap import Copied, MultiSwapReport, SwapReport, Swapped, put_3mf, put_3mfs, swap_mesh, swap_meshes
 
 __all__ = [
     "SEAM_BLOCK",
     "SEAM_ENFORCE",
     "XY",
     "Change",
+    "Copied",
     "Layout",
     "Mesh",
     "MeshObject",
@@ -27,6 +28,7 @@ __all__ = [
     "Stored",
     "StrPath",
     "SwapReport",
+    "Swapped",
     "ThreeMFError",
     "Tri",
     "Vec",

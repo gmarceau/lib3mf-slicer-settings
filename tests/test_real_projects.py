@@ -19,6 +19,7 @@ from lib3mf_slicer_settings import (
     Mesh,
     MeshObject,
     PrivatePath,
+    Swapped,
     apply_print_settings,
     is_slicer_project,
     private_paths,
@@ -285,15 +286,15 @@ def test_put_3mf_swaps_a_plain_3mf_and_an_stl_into_the_real_project(cube: LocalP
     before = zip_entries(cube)
     plain = tmp / "scad.3mf"
     plain_3mf(plain, box((0, 0, 0), (8, 8, 8)))
-    report = put_3mf(plain, cube)
-    assert report is not None and report.new_size == (8, 8, 8)
+    put = put_3mf(plain, cube)
+    assert isinstance(put, Swapped) and put.report.new_size == (8, 8, 8)
     assert changed(before, zip_entries(cube)) == [CUBE_OBJECT]
     stl = tmp / "part.stl"
     binary_stl(stl, box((0, 0, 0), (6, 6, 6)))
-    report = put_3mf(stl, cube)
-    assert report is not None and report.new_size == (6, 6, 6)
+    put = put_3mf(stl, cube)
+    assert isinstance(put, Swapped) and put.report.new_size == (6, 6, 6)
     multi = put_3mfs(plain, cube)
-    assert multi is not None and (multi.added, multi.removed) == (0, 0)
+    assert isinstance(multi, Swapped) and (multi.report.added, multi.report.removed) == (0, 0)
     assert changed(before, zip_entries(cube)) == [CUBE_OBJECT]
     check_cross_references(zip_entries(cube))
 
