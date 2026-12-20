@@ -9,8 +9,6 @@ import re
 import pytest
 from plumbum.path.local import LocalPath
 
-from lib3mf_slicer_settings._layout import XY, _bed
-from lib3mf_slicer_settings._zip import Package
 from lib3mf_slicer_settings.common import ThreeMFError
 from lib3mf_slicer_settings.mesh import Mesh, Vec
 from lib3mf_slicer_settings.project import read_mesh, read_meshes, read_project_objects
@@ -705,11 +703,14 @@ def _apart(a: tuple[Vec, Vec], b: tuple[Vec, Vec], gap: float) -> bool:
     )
 
 
+def _with_settings(path: LocalPath, settings: str) -> None:
+    """Rewrites the project at `path` with `settings` as its project_settings.config."""
+    write_zip(path, {**zip_entries(path), "Metadata/project_settings.config": settings})
+
+
 def _with_bed(path: LocalPath, area: list[str]) -> None:
     """Rewrites the project at `path` with `area` as its printable_area setting."""
-    entries = zip_entries(path)
-    entries["Metadata/project_settings.config"] = settings_json({**creality_settings(), "printable_area": area}).encode()
-    write_zip(path, dict(entries))
+    _with_settings(path, settings_json({**creality_settings(), "printable_area": area}))
 
 
 def test_swap_meshes_places_added_objects_at_the_given_spots(tmp: LocalPath) -> None:
@@ -773,17 +774,33 @@ def test_swap_meshes_random_layout_falls_back_to_the_row(tmp: LocalPath) -> None
 
 
 @pytest.mark.parametrize(
-    "settings, expected",
+    "settings, bed",
     [
-        (settings_json({**creality_settings(), "printable_area": ["5x10", "305x10", "305x330", "5x330"]}), ((5, 10), (305, 330))),
+        (
+            settings_json({**creality_settings(), "printable_area": ["300x300", "600x300", "600x600", "300x600"]}),
+            ((300, 300), (600, 600)),
+        ),
         (settings_json(creality_settings()), ((0, 0), (256, 256))),
         (settings_json({**creality_settings(), "printable_area": "nonsense"}), ((0, 0), (256, 256))),
         ("not json", ((0, 0), (256, 256))),
     ],
+    ids=["from-printable_area", "no-printable_area", "unreadable-printable_area", "unreadable-settings"],
 )
-def test_bed_comes_from_printable_area(settings: str, expected: tuple[XY, XY]) -> None:
-    package = Package([], {"Metadata/project_settings.config": settings.encode()}, b"")
-    assert _bed(package) == expected
+def test_swap_meshes_random_layout_stays_on_the_bed(
+    tmp: LocalPath, settings: str, bed: tuple[tuple[float, float], tuple[float, float]]
+) -> None:
+    """The bed is the printable_area of the project's settings, or 256 x 256 from the origin when
+    the settings have none or can't be read: the added objects land inside it (a 200 x 200 one
+    only fits a bed that big), not in a row."""
+    project = tmp / "one.3mf"
+    named_project(project, [(A, IDENTITY_AT.format(x=10, y=10, z=1), "alpha")])
+    _with_settings(project, settings)
+
+    swap_meshes(project, [A, box((0, 0, 0), (200, 200, 10)), A, A], layout="random", seed=3, gap=3)
+
+    (x0, y0), (x1, y1) = bed
+    for lo, hi in _world_boxes(project)[1:]:
+        assert x0 <= lo[0] and hi[0] <= x1 and y0 <= lo[1] and hi[1] <= y1
 
 
 # ---------------------------------------------------------------- put_3mfs

@@ -3,6 +3,7 @@ Creality Print / OrcaSlicer saves), plus box meshes and binary STLs."""
 
 from __future__ import annotations
 
+import json
 import struct
 import zipfile
 from collections.abc import Iterable
@@ -10,7 +11,7 @@ from collections.abc import Iterable
 from ._xmledit import CORE_NS
 from .common import StrPath, as_path
 from .mesh import Mesh, Tri, Vec
-from .settings import Stored, dump_project_settings
+from .settings import Stored
 
 MODEL_HEAD = (
     '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" '
@@ -50,8 +51,10 @@ def creality_settings(filaments: int = 1) -> dict[str, Stored]:
 
 
 def settings_json(settings: dict[str, Stored]) -> str:
-    """Formatted like Creality Print / Orca write it: 4-space indent, trailing newline."""
-    return dump_project_settings(settings)
+    """`settings` formatted as Creality Print / Orca write project_settings.config: 4-space indent,
+    non-ASCII kept, trailing newline. Doesn't call the library's writer, so tests never compare
+    the library with itself."""
+    return json.dumps(settings, indent=4, ensure_ascii=False) + "\n"
 
 
 def box(lo: Vec, hi: Vec) -> Mesh:

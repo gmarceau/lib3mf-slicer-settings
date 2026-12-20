@@ -2,10 +2,9 @@
 script sets) plus the runtime derivation from the installed slicer's profiles, merged over it.
 (The 709-key generated table and its generator are gone.)
 
-test_settings.py monkeypatches settings.section_of away, so this module is never asserted there;
-these tests hold it to its shape: 39 baseline keys, no key in two sections, the four keys the old
-generator found ambiguous kept out, the derivation reading a fake profiles tree, discovery order,
-and apply-level marking through the baseline alone and through the derived table.
+The tests hold it to its shape: 39 baseline keys, no key in two sections, the four keys the old
+generator found ambiguous kept out, the derivation reading a profiles tree built in tmp, discovery
+order, and apply-level marking through the baseline alone and through the derived table.
 
 The suite must never read the real /Applications or the user's real cache: conftest's autouse
 isolated_sections fixture patches _profiles_dir and _cache_path to None and resets the memo
@@ -16,7 +15,7 @@ vacuous); the tests here re-patch them to tmp fixtures.
 from __future__ import annotations
 
 import json
-import zipfile
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -29,6 +28,7 @@ from lib3mf_slicer_settings import apply_print_settings, read_print_settings
 from lib3mf_slicer_settings.common import StrPath
 from lib3mf_slicer_settings.section import Section
 from lib3mf_slicer_settings.sections import BASELINE, _BASELINE, profile_keys, reset_memo, section_of
+from lib3mf_slicer_settings.testing import box, creality_project
 
 real_discovery = sections._profiles_dir  # captured before conftest's autouse fixture patches the name
 
@@ -73,9 +73,9 @@ def project(
     path: StrPath,
     settings: str = '{"layer_height": "0.2", "wall_loops": "5", "different_settings_to_system": ["", "", ""]}',
 ) -> Path:
-    """A 3MF whose project_settings.config is `settings` (a dst list, by default)."""
-    with zipfile.ZipFile(str(path), "w") as z:
-        z.writestr("Metadata/project_settings.config", settings)
+    """A one-box Creality project at `path` whose project_settings.config is `settings` (a dst
+    list, by default)."""
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), "1 0 0 0 1 0 0 0 1 0 0 1")], settings=settings)
     return Path(str(path))
 
 
@@ -96,14 +96,8 @@ def test_unknown_keys_are_none_not_a_guess() -> None:
 
 
 def test_apply_marks_changed_keys_through_the_baseline(tmp: LocalPath) -> None:
-    """The settings module's own section_of, unpatched: a changed baseline key is marked as
-    changed from the preset, in the slot of its section."""
-    path = tmp / "proj.3mf"
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr(
-            "Metadata/project_settings.config",
-            '{"layer_height": "0.2", "wall_loops": "5", "different_settings_to_system": ["", "", ""]}',
-        )
+    """A changed baseline key is marked as changed from the preset, in the slot of its section."""
+    path = project(tmp / "proj.3mf")
     report = apply_print_settings(path, {"layer_height": 0.28, "wall_loops": 3})
     assert read_print_settings(path)["different_settings_to_system"] == ["layer_height;wall_loops", "", ""]
     assert report.changes["layer_height"].marked and report.changes["wall_loops"].marked
@@ -218,23 +212,7 @@ def test_discovery_finds_a_bundle_before_falling_through(tmp_path: Path, monkeyp
     assert real_discovery() is None
 
 
-def test_read_paths_never_derive_nor_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """read_print_settings classifies nothing, so no profile is walked and no cache file is
-    written; only an apply that changes keys triggers it (and fills the cache)."""
-    root = fake_tree(tmp_path)
-    monkeypatch.setattr(sections, "_profiles_dir", lambda: root)
-    (tmp_path / "cache").mkdir()
-    monkeypatch.setattr(sections, "_cache_path", lambda: tmp_path / "cache" / "sections.json")
-    read_print_settings(project(tmp_path / "p.3mf"))
-    assert not (tmp_path / "cache" / "sections.json").exists()  # nothing derived, nothing cached
-    assert sections._MERGED is None  # the memo untouched
-
-    apply_print_settings(project(tmp_path / "p2.3mf", '{"layer_height": "0.2", "p_only": "1"}'), {"p_only": "2"})
-    assert sections._MERGED is not None  # the apply did derive
-    assert (tmp_path / "cache" / "sections.json").exists()  # and cached what it derived
-
-
-def test_apply_marks_derived_keys(tmp: LocalPath, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_apply_marks_derived_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A key only the slicer's profiles know is marked all the same: the derived table answers
     where the baseline can't."""
     root = fake_tree(tmp_path)
@@ -247,19 +225,18 @@ def test_apply_marks_derived_keys(tmp: LocalPath, tmp_path: Path, monkeypatch: p
     assert report.changes["p_only"].marked and report.unclassified == []
 
 
-def test_derivation_failure_degrades_to_the_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A walk that dies (the whole profiles read raises, e.g. permissions at the top) is
-    contained: the baseline answers, no exception past the module. File-level failure is
-    different — an unreadable single profile is skipped, not fatal (test above)."""
-    root = fake_tree(tmp_path)
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any folder")
+def test_an_unreadable_profiles_folder_degrades_to_the_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A profiles folder that can't be read gives no derived keys: the baseline answers, no
+    exception past the module."""
+    root = fake_tree(tmp_path / "profiles")
     monkeypatch.setattr(sections, "_profiles_dir", lambda: root)
-
-    def boom(_profiles: Path, _section: Section) -> set[str]:
-        raise OSError("unreadable")
-
-    monkeypatch.setattr(sections, "profile_keys", boom)
-    assert section_of("layer_height") is Section.PROCESS  # baseline still answers
-    assert section_of("p_only") is None  # derived nothing (the walk failed)
+    root.chmod(0o000)
+    try:
+        assert section_of("layer_height") is Section.PROCESS  # baseline still answers
+        assert section_of("p_only") is None  # derived nothing (the folder can't be read)
+    finally:
+        root.chmod(0o755)  # so pytest can clean up
 
 
 # ---------------------------------------------------------------- the JSON cache
@@ -296,12 +273,12 @@ def test_the_cache_round_trips_and_spares_the_walk(tmp_path: Path, monkeypatch: 
         "filament": ["f_only", "hot_plate_temp", "nozzle_temperature"],
         "machine": ["m_only", "nozzle_diameter"],
     }
-    first = dict(sections._MERGED or {})
+    keys = ["layer_height", "p_only", "f_only", "hot_plate_temp", "m_only", "nozzle_diameter", "made_up_key"]
+    first = {key: section_of(key) for key in keys}
 
     reset_memo()  # a new process
-    assert section_of("m_only") is Section.PRINTER
+    assert {key: section_of(key) for key in keys} == first
     assert reads == [3]  # read from the cache: the profiles were walked once in all
-    assert sections._MERGED == first
     assert not list(cache.parent.glob(".sections.*"))  # no temp file left behind
 
 
@@ -380,3 +357,14 @@ def test_no_slicer_writes_no_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert section_of("layer_height") is Section.PROCESS
     assert section_of("p_only") is None
     assert not cache.parent.exists()
+
+
+def test_read_paths_never_derive_nor_cache_but_an_apply_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """read_print_settings classifies nothing, so no profile is read and no cache file is
+    written; only an apply that changes keys derives the table (and fills the cache)."""
+    _root, cache, reads = cached_tree(tmp_path, monkeypatch)
+    read_print_settings(project(tmp_path / "p.3mf"))
+    assert reads == [0] and not cache.exists()
+
+    apply_print_settings(project(tmp_path / "p2.3mf", '{"layer_height": "0.2", "p_only": "1"}'), {"p_only": "2"})
+    assert reads == [3] and cache.exists()

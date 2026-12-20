@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Callable
 
 import pytest
 from plumbum.path.local import LocalPath
@@ -28,17 +30,60 @@ from .conftest import zip_entries
 
 SETTINGS = "Metadata/project_settings.config"
 PLACED = "1 0 0 0 1 0 0 0 1 0 0 1"
-TABLE = {
-    **dict.fromkeys(["wall_loops", "skirt_loops", "sparse_infill_density", "layer_height", "outer_wall_speed"], Section.PROCESS),
-    "fan_max_speed": Section.FILAMENT,
-    "retraction_length": Section.PRINTER,
+
+CREALITY_SETTINGS = """\
+{
+    "accel_to_decel_enable": "1",
+    "activate_air_filtration": [
+        "0",
+        "0"
+    ],
+    "different_settings_to_system": [
+        "enable_prime_tower;layer_height;wall_loops;bottom_shell_layers;brim_type;brim_width",
+        "",
+        "",
+        ""
+    ],
+    "fan_max_speed": [
+        "90",
+        "90"
+    ],
+    "layer_height": "0.16",
+    "machine_end_gcode": "{if print_sequence == \\"by object\\"}\\nG91\\nG1 X2 Y2 Z1 F24000\\nG90\\nG1 Z{max_layer_z+2} F600\\n{endif}\\nEND_PRINT",
+    "printer_notes": "Buse de 0,4 mm à l'Ouest",
+    "wall_loops": "3"
 }
+"""
+"""An excerpt of what Creality Print 7.3 saves in project_settings.config: keys, order and layout
+as saved (lists, escaped quotes and newlines, 4-space indent, trailing newline). Only
+`printer_notes` is made up: no project at hand holds a non-ASCII value, so that the slicers write
+one as raw UTF-8 is assumed, not checked against a real file."""
 
-
-@pytest.fixture(autouse=True)
-def fixed_sections(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Classifies keys with the small TABLE, so these tests don't depend on sections.py's baseline."""
-    monkeypatch.setattr("lib3mf_slicer_settings.settings.section_of", lambda key: TABLE.get(key))
+CREALITY_SETTINGS_APPLIED = """\
+{
+    "accel_to_decel_enable": "1",
+    "activate_air_filtration": [
+        "0",
+        "0"
+    ],
+    "different_settings_to_system": [
+        "enable_prime_tower;layer_height;wall_loops;bottom_shell_layers;brim_type;brim_width",
+        "fan_max_speed",
+        "fan_max_speed",
+        ""
+    ],
+    "fan_max_speed": [
+        "60",
+        "60"
+    ],
+    "layer_height": "0.2",
+    "machine_end_gcode": "{if print_sequence == \\"by object\\"}\\nG91\\nG1 X2 Y2 Z1 F24000\\nG90\\nG1 Z{max_layer_z+2} F600\\n{endif}\\nEND_PRINT",
+    "printer_notes": "Buse de 0,4 mm à l'Ouest",
+    "wall_loops": "3"
+}
+"""
+"""CREALITY_SETTINGS after setting layer_height to 0.2 and fan_max_speed to 60: only those values
+and the preset slots change."""
 
 
 def project(tmp: LocalPath, filaments: int = 1) -> LocalPath:
@@ -72,7 +117,6 @@ def test_sets_scalars_and_lists_and_keeps_everything_else(tmp: LocalPath) -> Non
     assert report.unclassified == []
     assert report.changes["wall_loops"] == Change("2", "5", Section.PROCESS, True)
     assert report.changes["outer_wall_speed"] == Change(["200"], ["100"], Section.PROCESS, True)
-    assert after[SETTINGS].decode() == settings_json(settings)  # Creality's formatting
 
 
 def config(filaments: int = 1) -> dict[str, Stored]:
@@ -213,8 +257,18 @@ def test_configs_without_the_preset_list_still_work() -> None:
     }
 
 
-def test_dump_project_settings() -> None:
-    assert dump_project_settings({"a": "é", "b": ["1"]}) == '{\n    "a": "é",\n    "b": [\n        "1"\n    ]\n}\n'
+@pytest.mark.parametrize("write", [dump_project_settings, settings_json], ids=["library", "testing"])
+def test_settings_are_written_like_creality_print_writes_them(write: Callable[[dict[str, Stored]], str]) -> None:
+    assert write(json.loads(CREALITY_SETTINGS)) == CREALITY_SETTINGS
+
+
+def test_apply_keeps_the_layout_creality_print_saved(tmp: LocalPath) -> None:
+    path = tmp / "proj.3mf"
+    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=CREALITY_SETTINGS)
+
+    apply_print_settings(path, {"layer_height": 0.2, "fan_max_speed": 60})
+
+    assert zip_entries(path)[SETTINGS].decode() == CREALITY_SETTINGS_APPLIED
 
 
 def test_unknown_keys_are_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
