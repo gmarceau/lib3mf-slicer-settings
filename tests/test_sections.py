@@ -1,10 +1,9 @@
 """Tests for the section table of src/.../sections.py: the hand-written BASELINE (the keys a
 script sets) plus the runtime derivation from the installed slicer's profiles, merged over it.
-(The 709-key generated table and its generator are gone.)
 
-The tests hold it to its shape: 39 baseline keys, no key in two sections, the four keys the old
-generator found ambiguous kept out, the derivation reading a profiles tree built in tmp, discovery
-order, and apply-level marking through the baseline alone and through the derived table.
+The tests hold it to its shape: no key in two sections, the ambiguous keys kept out, the
+derivation reading a profiles tree built in tmp, discovery order, and apply-level marking through
+the baseline alone and through the derived table.
 
 The suite must never read the real /Applications or the user's real cache: conftest's autouse
 isolated_sections fixture patches _profiles_dir and _cache_path to None and resets the memo

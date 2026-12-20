@@ -1,3 +1,5 @@
+"""text_patches (common.py), the splice behind the settings rewrite and the 3MF edits."""
+
 from __future__ import annotations
 
 from lib3mf_slicer_settings.common import text_patches

@@ -1,3 +1,6 @@
+"""apply_print_settings and read_print_settings (settings.py): values stored the slicer's way, keys
+marked as changed from the preset, the file's own formatting kept, and what is refused."""
+
 from __future__ import annotations
 
 import json

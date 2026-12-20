@@ -1,5 +1,5 @@
-"""Projects with several mesh objects: build order, read_meshes, swap_meshes N -> N by position,
-and the in-place XML edits the multi-object swap is made of."""
+"""Projects with several mesh objects: build order and names, read_meshes, and swap_meshes: N for N
+by position or by name, objects removed, objects added and where they are placed, and put_3mfs."""
 
 from __future__ import annotations
 

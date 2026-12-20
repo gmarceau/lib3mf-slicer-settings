@@ -20,7 +20,7 @@ or `str`.
 - **Scrub local paths.** Slicers record the absolute path of every imported file
   (`source_file`), and more in their other text entries, which can reveal private folder names
   when you publish a project. `scrub_paths` cuts them down to the bare file name, wherever in
-  the text entries they sit. `private_paths` lists any that remain, as `(entry, path)` pairs.
+  the text entries they sit. `private_paths` lists any that remain, as `PrivatePath(entry, path)` pairs.
 - **Set print settings** (walls, infill, layer height, speeds, fan, ...) in a project, and read
   them back. Only the changed values change in the file; the slicer shows them as changed from
   the selected presets.
@@ -46,8 +46,7 @@ Requires Python 3.12+.
 
 ```python
 from lib3mf_slicer_settings import (
-    Copied, Mesh, Swapped, is_slicer_project, private_paths, put_3mf, read_mesh, scrub_paths,
-    swap_mesh,
+    Copied, Mesh, Swapped, private_paths, put_3mf, read_mesh, scrub_paths, swap_mesh,
 )
 
 # Put a fresh OpenSCAD export into the project saved by the slicer; its settings are kept.
@@ -69,7 +68,7 @@ match put_3mf("build/hanger.3mf", "hanger_print.3mf"):
 
 # Before publishing a project:
 scrub_paths("hanger_print.3mf")        # -> how many source paths were cut down
-assert private_paths("hanger_print.3mf") == []   # else a list of (entry, path) pairs
+assert private_paths("hanger_print.3mf") == []   # else a list of PrivatePath(entry, path)
 ```
 
 ### Print settings
@@ -93,11 +92,12 @@ print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
   (`wall_loop (did you mean wall_loops?)`), and nothing is written.
 - Values are stored the slicer's way: `True` -> `"1"`, `0.2` -> `"0.2"`, `"40%"` as is.
 - Changed keys are added to `different_settings_to_system`, in the process, filament or printer
-  slot, so the slicer marks them as changed from the preset. Which key goes where comes from a
-  small hand-written table in `sections.py`, plus the installed slicer's own profiles when it can
-  be found (Creality Print / Orca / Bambu Studio on macOS; `LIB3MF_PROFILES` points elsewhere) —
-  read at first use and, on macOS, cached in `~/Library/Caches` until the slicer updates (the file
-  `lib3mf-slicer-settings/sections.json` is safe to delete). Keys it doesn't know are still set, and listed in
+  slot, so the slicer marks them as changed from the preset.
+- Which key goes where comes from a small hand-written table in `sections.py`, plus the installed
+  slicer's own profiles when it can be found (Creality Print / Orca / Bambu Studio on macOS;
+  `LIB3MF_PROFILES` points elsewhere). The profiles are read at first use and, on macOS, cached in
+  `~/Library/Caches` until the slicer updates (the file `lib3mf-slicer-settings/sections.json`
+  there is safe to delete). Keys it doesn't know are still set, and listed in
   `report.unclassified`.
 - The presets stay selected (e.g. "0.28mm Standard"), with your values on top.
 - Project-level only: per-object overrides (in `model_settings.config`) are not supported yet.
@@ -108,7 +108,9 @@ print(read_print_settings("hanger_print.3mf")["wall_loops"])   # "5"
 placed any number of times: every copy gets the new mesh. A project holding several mesh objects —
 a part cut in two in the slicer, or a part added — is refused, and left untouched; use
 `swap_meshes` for those. Per-triangle painting (supports, seams, colours) can't survive a new
-mesh; `SwapReport.dropped_paint` tells you when it was dropped.
+mesh; `SwapReport.dropped_paint` tells you when it was dropped. `swap_mesh` returns that
+`SwapReport`: how many `copies` got the new mesh, the `old_size` and `new_size` of the bounding
+boxes, `dropped_paint`, and the object's `name`.
 
 Before writing, `swap_mesh` and `swap_meshes` check the edited package (`check_project`): every
 XML entry parses, object ids are unique in each model file, every component `p:path` names an
@@ -121,9 +123,10 @@ item names an object or build item the root model has. A package that fails is n
   them as the slicer's `paint_color` attribute (`paint_color_code(4) == "1C"`), so the part prints
   in several colours. `read_mesh` reads whole-triangle paint back into `colors` (None when a
   triangle is painted in parts).
-- Per-triangle seam paint: give the new mesh `seams` (one per triangle: `SEAM_ENFORCE`, `SEAM_BLOCK`
-  or 0) and `swap_mesh` writes them as `paint_seam`, so the seam lands where the build says, rebuild
-  after rebuild. `read_mesh` reads whole-triangle seam paint back the same way.
+- Per-triangle seam paint: give the new mesh `seams` (one `Seam` per triangle: `Seam.ENFORCE`,
+  `Seam.BLOCK` or `Seam.NONE`) and `swap_mesh` writes them as `paint_seam`, so the seam lands
+  where the build says, rebuild after rebuild. `read_mesh` reads whole-triangle seam paint back
+  the same way.
 
 ### Several objects
 
@@ -154,10 +157,10 @@ object list shows; `read_meshes` reads the meshes of an STL or 3MF in that order
 object.
 
 - **Match.** With `names` (one per new mesh; None for no name), a new mesh whose name is the
-  name of exactly one object, and of no other new mesh, takes that object. The other new meshes take the remaining
-  objects by position, in build order, so duplicate names (the two halves of a cut part often
-  share one) fall back to position. Without `names`, the match is by position only. Given names
-  are written as the objects' names.
+  name of exactly one object, and of no other new mesh, takes that object. The other new meshes
+  take the remaining objects by position, in build order, so duplicate names (the two halves of a
+  cut part often share one) fall back to position. Without `names`, the match is by position
+  only. Given names are written as the objects' names.
 - **Swapped objects.** Each is fitted to its own placement (centred where the old mesh was,
   lowest point on the bed) and gets its own `source_offset_*`. Its name (unless `names` sets
   it), extruder and per-object settings are kept.
@@ -166,6 +169,9 @@ object.
   build item, `model_settings.config` records and plate instance are added, with fresh ids.
 - **Fewer new meshes than objects:** the objects left over are removed, with all their copies,
   model files, build items and records.
+- **Only in a slicer layout.** Adding or removing objects needs each mesh in a model file of its
+  own, placed by a parent object, as the slicers save them. A plain 3MF (OpenSCAD's) only swaps N
+  meshes for N.
 - **Placement of added objects.** `at` gives the bed position (x, y) of a mesh's centre, one
   entry per new mesh (a swapped mesh's entry is ignored). A None entry, or no `at`, leaves the
   mesh to `layout`: `"row"` (default) to the right of the rightmost object, `gap` mm apart; `"random"`
@@ -181,8 +187,9 @@ object.
 - `put_3mfs(new_3mf, dst)` reads the meshes of `new_3mf` with their names, and calls
   `swap_meshes` on `dst` when it is a slicer project; otherwise it writes a fresh copy of
   `new_3mf` there and returns `Copied()`. `put_3mf` stays one-object.
-- On error (`ThreeMFError`: no meshes, `names` or `at` of the wrong length, copies of one object
-  that differ by more than an XY shift) the file is left untouched.
+- On error (`ThreeMFError`: no meshes, `names` or `at` of the wrong length, an unknown `layout`,
+  copies of one object that differ by more than an XY shift, a different count in a plain 3MF)
+  the file is left untouched.
 
 ## How slicer projects are laid out
 

@@ -1,3 +1,5 @@
+"""Taskfile.yml: every cmd is a single command, with no shell code."""
+
 from __future__ import annotations
 
 import re

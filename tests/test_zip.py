@@ -1,3 +1,5 @@
+"""Reading and rewriting the zip of a 3MF (_zip.py): read_package, write_package, and their errors."""
+
 from __future__ import annotations
 
 import os
