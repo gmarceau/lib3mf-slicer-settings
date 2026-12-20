@@ -20,6 +20,7 @@ from lib3mf_slicer_settings import (
     read_project_objects,
     swap_meshes,
 )
+from lib3mf_slicer_settings._xmledit import _Span
 from lib3mf_slicer_settings.mesh import Affine
 from lib3mf_slicer_settings.testing import box, creality_project
 
@@ -33,18 +34,17 @@ def test_section_is_reachable_from_the_root() -> None:
 
 
 def test_mesh_object_is_constructible_and_annotatable_from_the_root() -> None:
-    """A caller can name MeshObject and build one from the root — fields included, the span a
-    plain (start, end) tuple nobody needs a private type to write down."""
+    """A caller can name MeshObject and build one from the root, fields included."""
     obj: MeshObject = MeshObject(
         file="3D/Objects/object_1.model",
         id="1",
         mesh=box((0, 0, 0), (1, 1, 1)),
         painted=False,
         world=Affine(),
-        mesh_span=(5, 9),
+        mesh_span=_Span(3, 5, 9),
     )
     assert obj.file == "3D/Objects/object_1.model" and obj.id == "1"
-    assert obj.painted is False and obj.mesh_span == (5, 9)
+    assert obj.painted is False and obj.mesh_span == (3, 5, 9)
 
 
 def test_multi_swap_report_is_constructible_from_the_root() -> None:
@@ -69,9 +69,9 @@ def test_read_project_objects_types_as_list_of_mesh_object(tmp: LocalPath) -> No
 
     with zipfile.ZipFile(str(project)) as z:
         text = z.read(obj.file).decode()
-    start, end = obj.mesh_span
+    _, start, end = obj.mesh_span
     region = text[start:end]
-    assert region.lstrip(" \t").startswith("<mesh>") and region.rstrip().endswith("</mesh>")
+    assert region.startswith("<mesh>") and region.endswith("</mesh>")
 
 
 def test_multi_object_functions_are_importable_from_the_root() -> None:

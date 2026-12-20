@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from ._xmledit import PROD_NS, RELS_NS, _entry, _parse_spans, _q, _Span, _xml
+from ._xmledit import PROD_NS, RELS_NS, _entry, _parse_spans, _Parsed, _q, _Span, _xml
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, PROJECT_SETTINGS, Package, read_package
 from .common import StrPath, ThreeMFError, as_path
 from .mesh import (
@@ -35,9 +35,6 @@ MODEL_RELS = "3D/_rels/3dmodel.model.rels"
 """The rels of the root model: one Relationship per model file its components reference."""
 
 
-_Parsed = tuple[ET.Element, dict[ET.Element, _Span]]
-"""An XML file as an element tree, plus the spans of some of its elements (`_parse_spans`)."""
-
 _MODEL_TAGS = (_q("mesh"), _q("object"), _q("item"), _q("component"))
 """The elements of a model file whose spans reading and swapping need."""
 
@@ -55,7 +52,7 @@ class _ParsedObject(NamedTuple):
     id: str
     mesh: Mesh
     painted: bool
-    mesh_span: tuple[int, int]
+    mesh_span: _Span
     name: str | None = None
 
 
@@ -128,7 +125,7 @@ def _seams(tris: list[ET.Element]) -> list[int] | None:
 
 
 def _mesh_objects(
-    model: ET.Element, name: str, spans: Mapping[ET.Element, tuple[int, int]], wanted: Iterable[str]
+    model: ET.Element, name: str, spans: Mapping[ET.Element, _Span], wanted: Iterable[str]
 ) -> list[_ParsedObject]:
     """Every object of the model `model` (parsed from the model file `name`, with the spans of its
     meshes) that has a mesh. Malformed geometry is a ThreeMFError rather than a silent default —
@@ -219,9 +216,9 @@ class MeshObject:
     """Whether its triangles carry per-triangle paint data (supports, seams, colours)."""
     world: Affine
     """The transform that places the mesh on the plate."""
-    mesh_span: tuple[int, int]
-    """The (start, end) byte span of the object's <mesh> element in `file`'s raw bytes — from the
-    start of its indentation to just past its end tag: what swap_mesh splices."""
+    mesh_span: _Span
+    """Where the object's <mesh> element sits in `file`'s raw bytes (`_Span`): what swap_mesh
+    splices."""
     parent: str | None = None
     """The id of the root-model object that places this copy with a <component>; None when a
     build item places the mesh object directly."""
@@ -536,7 +533,7 @@ def read_meshes(path: StrPath) -> list[Mesh]:
     return [unit.mesh for unit in units]
 
 
-def _settings_spans(package: Package) -> tuple[ET.Element, dict[ET.Element, _Span]] | None:
+def _settings_spans(package: Package) -> _Parsed | None:
     """model_settings.config parsed with the spans of its <object>, <part>, <metadata>,
     <model_instance> and <assemble_item> elements (`_parse_spans`); None when the package has
     none. ThreeMFError when it is not UTF-8 or not XML."""

@@ -38,8 +38,6 @@ from ._xmledit import (
     PROD_NS,
     RELS_NS,
     _apply_edits,
-    _copy,
-    _indent,
     _InsertAfter,
     _parse_spans,
     _prefix,
@@ -346,9 +344,8 @@ def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None)
             "Re-import the STL in the slicer instead."
         )
     fitted = fit_mesh(unit.mesh, new, first.world)
-    element = project.package.contents[unit.file][first.mesh_span[0] : first.mesh_span[1]]
-    indent = element[: len(element) - len(element.lstrip(b" \t"))].decode("ascii")
-    edits: dict[str, list[_XmlEdit]] = {unit.file: [_Replace(first.mesh_span, indent + _mesh_xml(fitted, indent))]}
+    indent = first.mesh_span.indent(project.package.contents[unit.file])
+    edits: dict[str, list[_XmlEdit]] = {unit.file: [_Replace(first.mesh_span, _mesh_xml(fitted, indent))]}
     if project.settings is not None:
         settings, spans = project.settings
         if records := _source_offset_edits(settings, spans, unit, new.center()):
@@ -549,10 +546,9 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
     template_obj = next(o for o in file_objects if o.get("id") == template.id)
     obj_span = model_spans[template_obj]
     mesh_span = model_spans[next(e for e in template_obj if e.tag == _q("mesh"))]
-    mesh_indent = _indent(file_raw, mesh_span)
+    mesh_indent = mesh_span.indent(file_raw)
     file_prefix = _prefix(file_raw, PROD_NS)
-    strip = len(file_raw[obj_span[0] : obj_span[1]]) - len(file_raw[obj_span[0] : obj_span[1]].lstrip(b" \t"))
-    mesh_in_obj = (mesh_span[0] - obj_span[0] - strip, mesh_span[1] - obj_span[0] - strip)  # in the copy _clone makes
+    mesh_in_obj = _Span(*(at - obj_span.tag_start for at in mesh_span))  # in the copy of the <object>
 
     settings_block: ET.Element | None = None
     template_instance: ET.Element | None = None
@@ -580,20 +576,20 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
         mesh = Mesh(local, a.mesh.triangles, a.mesh.colors, a.mesh.seams)
         name_in_settings = a.name is not None and settings_block is not None
 
-        element = _copy(file_raw, obj_span)
+        element = obj_span.element(file_raw)
         obj_edits: list[_XmlEdit] = [
             _SetAttribute(_whole(element), "id", a.ids.child),
-            _Replace(mesh_in_obj, mesh_indent + _mesh_xml(mesh, mesh_indent)),
+            _Replace(mesh_in_obj, _mesh_xml(mesh, mesh_indent)),
             *_uuid_edit(template_obj, element, file_prefix),
         ]
         if a.name is not None and not name_in_settings:
             obj_edits.append(_SetAttribute(_whole(element), "name", a.name))
         obj_text = _apply_edits(element, obj_edits, template.file)
-        first, end = model_spans[file_objects[0]][0], model_spans[file_objects[-1]][1]
-        head = file_raw[:first].decode("utf-8") + _indent(file_raw, obj_span)
+        first, end = model_spans[file_objects[0]].indent_start, model_spans[file_objects[-1]].end
+        head = file_raw[:first].decode("utf-8") + obj_span.indent(file_raw)
         add[a.ids.file] = head + obj_text + file_raw[end:].decode("utf-8")
         parent = graph.objects[root_id]
-        ind = _indent(root_raw, root_spans[parent])
+        ind = root_spans[parent].indent(root_raw)
         uuid_attr = f' {root_prefix}:UUID="{uuid.uuid4()}"' if parent.get(_q("UUID", PROD_NS)) else ""
         comp_uuid = (
             f' {root_prefix}:UUID="{uuid.uuid4()}"' if any(c.get(_q("UUID", PROD_NS)) for c, _ in graph.components[root_id]) else ""
@@ -607,7 +603,7 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
                 f"{ind} </components>\n{ind}</object>",
             )
         )
-        element = _copy(root_raw, root_spans[template_item])
+        element = root_spans[template_item].element(root_raw)
         item_edits: list[_XmlEdit] = [
             _SetAttribute(_whole(element), "objectid", a.ids.parent),
             _SetAttribute(_whole(element), "transform", _transform_text(transform)),
@@ -621,16 +617,16 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
             settings_raw = contents[MODEL_SETTINGS]
             config, spans = project.settings
             if settings_block is not None:
-                element = _copy(settings_raw, spans[settings_block])
+                element = spans[settings_block].element(settings_raw)
                 block = _apply_edits(element, _block_edits(element, template, a, a.ids.parent), MODEL_SETTINGS)
                 edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[config.findall("object")[-1]], block))
             if template_instance is not None and instance_after is not None:
-                element = _copy(settings_raw, spans[template_instance])
+                element = spans[template_instance].element(settings_raw)
                 values = {"object_id": a.ids.parent, "instance_id": "0", "identify_id": a.ids.identify}
                 instance_text = _apply_edits(element, _metadata_edits(element, values, MODEL_SETTINGS), MODEL_SETTINGS)
                 edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[instance_after], instance_text))
             if template_assembled is not None:
-                element = _copy(settings_raw, spans[template_assembled])
+                element = spans[template_assembled].element(settings_raw)
                 assembled_edits: list[_XmlEdit] = [
                     _SetAttribute(_whole(element), "object_id", a.ids.parent),
                     _SetAttribute(_whole(element), "instance_id", "0"),
@@ -658,7 +654,7 @@ def _rel_edits(project: _Project, targets: Sequence[str], edits: dict[str, list[
     existing = list(rel_root.iter(_q("Relationship", RELS_NS)))
     used = {r.get("Id", "") for r in existing}
     n = len(existing)
-    element = _copy(rels, rel_spans[existing[-1]])
+    element = rel_spans[existing[-1]].element(rels)
     for target in targets:
         n += 1
         while f"rel-{n}" in used:
@@ -791,7 +787,7 @@ def _swap_meshes_package(
                 for p in units[u].placements
             ]
             linear = Affine((*template.placements[-1].world.m[:9], 0.0, 0.0, 0.0))
-            sizes = [_sub(*reversed(_world_box(new[m].vertices, linear))) for m in match.added]
+            sizes = [_world_box(new[m].vertices, linear).size for m in match.added]
             at_added = [at[m] for m in match.added] if at is not None else None
             xys = _placements_for_added(placed, sizes, at_added, layout, _bed(package), gap, seed)
             ids = _fresh_ids(parsed, len(match.added))

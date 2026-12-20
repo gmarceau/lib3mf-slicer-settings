@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from lib3mf_slicer_settings._xmledit import _apply_edits, _InsertAfter, _parse_spans, _Remove, _Replace, _SetAttribute, _XmlEdit
+from lib3mf_slicer_settings._xmledit import _apply_edits, _InsertAfter, _parse_spans, _Remove, _Replace, _SetAttribute, _Span, _XmlEdit
 from lib3mf_slicer_settings.common import ThreeMFError
 
 # ---------------------------------------------------------------- spans and edits
@@ -16,19 +16,19 @@ DOC = (
 ).encode()
 
 
-def _spans(data: bytes) -> dict[str, tuple[int, int]]:
+def _spans(data: bytes) -> dict[str, _Span]:
     root, spans = _parse_spans(data, "doc", ("object", "metadata", "part"))
     return {f"{e.tag}:{e.get('key') or e.get('id')}": span for e, span in spans.items()}
 
 
 def test_parse_spans_cover_indentation_and_end_tag() -> None:
     spans = _spans(DOC)
-    start, end = spans["object:1"]
-    assert DOC[start:end].decode().startswith('  <object id="1">') and DOC[start:end].endswith(b"</object>")
-    start, end = spans["metadata:name"]
-    assert DOC[start:end] == b'    <metadata key="name" value="a"/>'
-    start, end = spans["metadata:x"]
-    assert DOC[start:end] == b'<metadata key="x" value="1"></metadata>'  # no indentation before it
+    obj = spans["object:1"]
+    assert obj.indent(DOC) == "  " and obj.element(DOC).startswith(b'<object id="1">') and obj.element(DOC).endswith(b"</object>")
+    name = spans["metadata:name"]
+    assert (name.indent(DOC), name.element(DOC)) == ("    ", b'<metadata key="name" value="a"/>')
+    x = spans["metadata:x"]
+    assert (x.indent(DOC), x.element(DOC)) == ("", b'<metadata key="x" value="1"></metadata>')  # no indentation before it
 
 
 def test_parse_spans_rejects_bad_xml() -> None:
@@ -70,7 +70,7 @@ def test_edits_after_non_ascii_text_land_in_place() -> None:
     data = '<config>\n  <object id="é"/>\n  <metadata key="k" value="1"/>\n</config>\n'.encode()
     _, spans = _parse_spans(data, "doc", ("metadata",))
     (span,) = spans.values()
-    assert _apply_edits(data, [_Replace(span, "  <x/>")], "doc") == '<config>\n  <object id="é"/>\n  <x/>\n</config>\n'
+    assert _apply_edits(data, [_Replace(span, "<x/>")], "doc") == '<config>\n  <object id="é"/>\n  <x/>\n</config>\n'
 
 
 def test_insertions_after_one_element_keep_the_order_given() -> None:
@@ -97,7 +97,7 @@ def test_insertion_before_an_edit_of_the_next_sibling_at_the_same_byte(kind: str
     second's edit starts. The insertion comes first, and the edit is applied whole."""
     _, spans = _parse_spans(SIBLINGS, "doc", ("item",))
     first, second = sorted(spans.values())
-    assert first[1] == second[0]
+    assert first.end == second.indent_start == second.tag_start
     insert = _InsertAfter(first, '<item objectid="3"/>')
     kinds: dict[str, _XmlEdit] = {
         "remove": _Remove(second), "replace": _Replace(second, "<x/>"), "set": _SetAttribute(second, "objectid", "9")

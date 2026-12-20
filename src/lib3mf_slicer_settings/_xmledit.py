@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from ._zip import Package
 from .common import ThreeMFError, text_patches
@@ -15,6 +16,30 @@ from .common import ThreeMFError, text_patches
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+
+class _Span(NamedTuple):
+    """Where an element sits in a file's bytes, as the parse found it: the start of the spaces
+    and tabs before it, its '<', and just past its end tag (or its '/>')."""
+
+    indent_start: int
+    tag_start: int
+    end: int
+
+    def indent(self, raw: bytes) -> str:
+        """The element's indentation in `raw`."""
+        return raw[self.indent_start : self.tag_start].decode("ascii")
+
+    def element(self, raw: bytes) -> bytes:
+        """The element's bytes in `raw`, without its indentation."""
+        return raw[self.tag_start : self.end]
+
+
+class _Parsed(NamedTuple):
+    """An XML file as an element tree, plus the span of each element of the tags asked for."""
+
+    tree: ET.Element
+    spans: dict[ET.Element, _Span]
 
 
 def _q(tag: str, ns: str = CORE_NS) -> str:
@@ -69,13 +94,9 @@ def _tag_end(data: bytes, tag_start: int) -> int:
     raise ThreeMFError(f"an unterminated start tag at byte {tag_start}")  # expat rejects the file first
 
 
-_Span = tuple[int, int]
-"""A (start, end) byte range of a file, as the parse found it."""
-
-
 @dataclass(frozen=True)
 class _Replace:
-    """Replace the bytes `span` with `text`."""
+    """Replace the element at `span` with `text`; its indentation stays."""
 
     span: _Span
     text: str
@@ -147,24 +168,19 @@ _ATTRIBUTE_RE = re.compile(rb"""\s+([^\s=/>]+)\s*=\s*("[^"]*"|'[^']*')""")
 
 def _edit_patch(raw: bytes, edit: _XmlEdit) -> tuple[int, int, str]:
     """`edit` as a (start, end, replacement) patch of `raw`, in bytes."""
+    span = edit.span
     if isinstance(edit, _Replace):
-        return edit.span[0], edit.span[1], edit.text
+        return span.tag_start, span.end, edit.text
     if isinstance(edit, _Remove):
-        start, end = edit.span
-        while start > 0 and raw[start - 1 : start] in (b" ", b"\t"):
-            start -= 1
+        end = span.end
         if raw[end : end + 2] == b"\r\n":
             end += 2
         elif raw[end : end + 1] == b"\n":
             end += 1
-        return start, end, ""
+        return span.indent_start, end, ""
     if isinstance(edit, _InsertAfter):
-        element = raw[edit.span[0] : edit.span[1]]
-        indent = element[: len(element) - len(element.lstrip(b" \t"))].decode("ascii")
-        return edit.span[1], edit.span[1], "\n" + indent + edit.text
-    tag_start = edit.span[0]
-    while raw[tag_start : tag_start + 1] in (b" ", b"\t"):
-        tag_start += 1
+        return span.end, span.end, "\n" + span.indent(raw) + edit.text
+    tag_start = span.tag_start
     tag_end = _tag_end(raw, tag_start)
     close = tag_end - 2 if raw[tag_end - 2 : tag_end] == b"/>" else tag_end - 1
     name_end = tag_start + 1
@@ -176,14 +192,9 @@ def _edit_patch(raw: bytes, edit: _XmlEdit) -> tuple[int, int, str]:
     return close, close, f' {edit.name}="{_xml_attr(edit.value)}"'
 
 
-def _parse_spans(
-    data: bytes, name: str, tags: Iterable[str]
-) -> tuple[ET.Element, dict[ET.Element, _Span]]:
+def _parse_spans(data: bytes, name: str, tags: Iterable[str]) -> _Parsed:
     """`data` (entry `name`) as an element tree, plus the span of every element whose tag (in ET
-    spelling, '{ns}tag') is one of `tags` — from the start of its indentation to just past its
-    end tag, or past the '/>' of a self-closing one. `_parse_model` is this for <mesh>; the
-    multi-object swap also needs the spans of <object>, <item> and <component> in the model files
-    and of <object>, <part>, <metadata> and <model_instance> in model_settings.config.
+    spelling, '{ns}tag') is one of `tags` (`_Span`).
     ThreeMFError when `data` is not valid XML.
 
     A custom expat pass, not ET.fromstring: expat is the parser ET uses, so the tree is the same
@@ -195,7 +206,7 @@ def _parse_spans(
     wanted = frozenset(tags)
     stack: list[ET.Element] = []
     spans: dict[ET.Element, _Span] = {}
-    pending: dict[ET.Element, int] = {}  # each element waiting for its end tag: its span's start
+    pending: dict[ET.Element, tuple[int, int]] = {}  # each element waiting for its end tag: its indent and tag start
     root: ET.Element | None = None
     parser = expat.ParserCreate(namespace_separator="}")
 
@@ -211,15 +222,15 @@ def _parse_spans(
             tag_start = parser.CurrentByteIndex  # the '<' of the start tag
             tag_end = _tag_end(data, tag_start)
             if data[tag_end - 2 : tag_end] == b"/>":  # <tag .../>: the tag is the whole element
-                spans[elem] = (_indent_start(data, tag_start), tag_end)
+                spans[elem] = _Span(_indent_start(data, tag_start), tag_start, tag_end)
             else:
-                pending[elem] = _indent_start(data, tag_start)
+                pending[elem] = (_indent_start(data, tag_start), tag_start)
 
     def end(expat_name: str) -> None:
         elem = stack.pop()
-        start_byte = pending.pop(elem, None)
-        if start_byte is not None:  # the parser sits at the '<' of the end tag
-            spans[elem] = (start_byte, data.find(b">", parser.CurrentByteIndex) + 1)
+        starts = pending.pop(elem, None)
+        if starts is not None:  # the parser sits at the '<' of the end tag
+            spans[elem] = _Span(*starts, data.find(b">", parser.CurrentByteIndex) + 1)
 
     parser.StartElementHandler = start
     parser.EndElementHandler = end
@@ -229,7 +240,7 @@ def _parse_spans(
         raise ThreeMFError(f"{name} is not valid XML ({e})") from e
     if root is None:  # expat already rejected a document without an element
         raise ThreeMFError(f"{name} is not valid XML (no root element)")
-    return root, spans
+    return _Parsed(root, spans)
 
 
 def _render_edits(package: Package, edits: Mapping[str, Sequence[_XmlEdit]]) -> dict[str, str]:
@@ -243,23 +254,12 @@ def _render_edits(package: Package, edits: Mapping[str, Sequence[_XmlEdit]]) -> 
     return texts
 
 
-def _indent(raw: bytes, span: _Span) -> str:
-    """The indentation the element at `span` (which starts at its indentation) has."""
-    element = raw[span[0] : span[1]]
-    return element[: len(element) - len(element.lstrip(b" \t"))].decode("ascii")
-
-
 def _prefix(raw: bytes, ns: str) -> str | None:
     """The prefix the XML file `raw` declares for the namespace `ns`; None when it declares none."""
     m = re.search(rb"""xmlns:([\w.-]+)\s*=\s*["']""" + re.escape(ns.encode()) + rb"""["']""", raw)
     return None if m is None else m.group(1).decode("ascii")
 
 
-def _copy(raw: bytes, span: _Span) -> bytes:
-    """The bytes of the element of `raw` at `span`, without its indentation: what an added
-    element is copied from, its edits at positions in these bytes."""
-    return raw[span[0] : span[1]].lstrip(b" \t")
-
-
 def _whole(element: bytes) -> _Span:
-    return (0, len(element))
+    """The span of all of `element`, a copied element with no indentation."""
+    return _Span(0, 0, len(element))

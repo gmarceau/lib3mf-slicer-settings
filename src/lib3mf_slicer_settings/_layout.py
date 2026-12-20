@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import random
 from collections.abc import Iterable, Sequence
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from ._zip import PROJECT_SETTINGS, Package
-from .mesh import Affine, Vec
+from .mesh import Affine, Vec, _sub
 
 Layout = Literal["row", "random"]
 """How swap_meshes places added objects that `at` does not place: "row" puts each to the right
@@ -22,10 +22,21 @@ _DEFAULT_BED: tuple[XY, XY] = ((0.0, 0.0), (256.0, 256.0))
 """The bed's (min, max) corners when a project's settings don't give `printable_area`."""
 
 
-def _world_box(vertices: Iterable[Vec], world: Affine) -> tuple[Vec, Vec]:
-    """The world (min, max) corners of `vertices` placed by `world`."""
+class _Box(NamedTuple):
+    """An axis-aligned box: its min and max corners."""
+
+    lo: Vec
+    hi: Vec
+
+    @property
+    def size(self) -> Vec:
+        return _sub(self.hi, self.lo)
+
+
+def _world_box(vertices: Iterable[Vec], world: Affine) -> _Box:
+    """The world box of `vertices` placed by `world`."""
     points = [world.apply(v) for v in vertices]
-    return (
+    return _Box(
         (min(p[0] for p in points), min(p[1] for p in points), min(p[2] for p in points)),
         (max(p[0] for p in points), max(p[1] for p in points), max(p[2] for p in points)),
     )
@@ -47,13 +58,13 @@ def _bed(package: Package) -> tuple[XY, XY]:
     return (lo, hi) if lo[0] < hi[0] and lo[1] < hi[1] else _DEFAULT_BED
 
 
-def _row_positions(placed: Sequence[tuple[Vec, Vec]], sizes: Sequence[Vec], gap: float) -> list[XY]:
+def _row_positions(placed: Sequence[_Box], sizes: Sequence[Vec], gap: float) -> list[XY]:
     """The centres of new objects of `sizes` (world bounding-box sizes) in a row: the first one's
-    box `gap` to the right of the rightmost of `placed` (world (min, max) corners), each next one
+    box `gap` to the right of the rightmost of `placed` (world boxes), each next one
     `gap` to the right of the one before, all centred on the Y of the last of `placed`."""
-    (lo, hi) = placed[-1]
-    y = (lo[1] + hi[1]) / 2
-    x = max(h[0] for _, h in placed)
+    last = placed[-1]
+    y = (last.lo[1] + last.hi[1]) / 2
+    x = max(b.hi[0] for b in placed)
     centres: list[XY] = []
     for size in sizes:
         centres.append((x + gap + size[0] / 2, y))
@@ -62,7 +73,7 @@ def _row_positions(placed: Sequence[tuple[Vec, Vec]], sizes: Sequence[Vec], gap:
 
 
 def _random_positions(
-    placed: Sequence[tuple[Vec, Vec]], sizes: Sequence[Vec], bed: tuple[XY, XY], gap: float, seed: int | None
+    placed: Sequence[_Box], sizes: Sequence[Vec], bed: tuple[XY, XY], gap: float, seed: int | None
 ) -> list[XY] | None:
     """Centres for new objects of `sizes`, drawn at random (from `seed`) on `bed` so that no
     footprint leaves the bed nor comes within `gap` of another's or of `placed`'s; None when no
@@ -98,7 +109,7 @@ def _near(a: tuple[XY, XY], b: tuple[XY, XY], gap: float) -> bool:
 
 
 def _placements_for_added(
-    placed: Sequence[tuple[Vec, Vec]],
+    placed: Sequence[_Box],
     sizes: Sequence[Vec],
     at: Sequence[XY | None] | None,
     layout: Layout,
@@ -107,13 +118,13 @@ def _placements_for_added(
     seed: int | None,
 ) -> list[XY]:
     """The centre on the bed of each added object of `sizes`: `at[i]` when given, else by
-    `layout` among the objects already `placed` (world (min, max) corners) and the ones `at`
+    `layout` among the objects already `placed` (world boxes) and the ones `at`
     places; "random" falls back to the row when it finds no spots."""
     xys: list[XY | None] = list(at) if at is not None else [None] * len(sizes)
     boxes = list(placed)
     for xy, size in zip(xys, sizes):
         if xy is not None:
-            boxes.append(((xy[0] - size[0] / 2, xy[1] - size[1] / 2, 0.0), (xy[0] + size[0] / 2, xy[1] + size[1] / 2, size[2])))
+            boxes.append(_Box((xy[0] - size[0] / 2, xy[1] - size[1] / 2, 0.0), (xy[0] + size[0] / 2, xy[1] + size[1] / 2, size[2])))
     rest = [i for i, xy in enumerate(xys) if xy is None]
     rest_sizes = [sizes[i] for i in rest]
     found = _random_positions(boxes, rest_sizes, bed, gap, seed) if layout == "random" else None
