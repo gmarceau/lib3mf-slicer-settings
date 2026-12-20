@@ -12,7 +12,7 @@ from plumbum.path.local import LocalPath
 from lib3mf_slicer_settings.common import ThreeMFError
 from lib3mf_slicer_settings.mesh import Mesh, Vec
 from lib3mf_slicer_settings.project import read_mesh, read_meshes, read_meshes_and_names, read_project_objects
-from lib3mf_slicer_settings.swap import Copied, Swapped, put_3mfs, swap_mesh, swap_meshes
+from lib3mf_slicer_settings.swap import Copied, Swapped, swap_mesh
 from lib3mf_slicer_settings.testing import (
     MODEL_HEAD,
     PUFF_KIT_PLACEMENT,
@@ -32,7 +32,7 @@ from lib3mf_slicer_settings.testing import (
     write_zip,
 )
 
-from .conftest import IDENTITY_AT, zip_entries
+from .conftest import IDENTITY_AT, put_3mfs, swap_meshes, zip_entries
 
 
 def close(a: Vec, b: Vec, tol: float = 1e-6) -> bool:
@@ -665,7 +665,8 @@ def test_swap_meshes_takes_used_ids_from_the_parse(tmp: LocalPath) -> None:
     entries = zip_entries(project)
     child = entries["3D/Objects/object_1.model"].decode().replace('<object id="1"', '<object name="a>b" id="500"')
     root = entries["3D/3dmodel.model"].decode().replace('objectid="1"', 'objectid="500"')
-    write_zip(project, {**entries, "3D/Objects/object_1.model": child, "3D/3dmodel.model": root})
+    settings = entries["Metadata/model_settings.config"].decode().replace('<part id="1"', '<part id="500"')
+    write_zip(project, {**entries, "3D/Objects/object_1.model": child, "3D/3dmodel.model": root, "Metadata/model_settings.config": settings})
 
     swap_meshes(project, [A, B])
 

@@ -49,16 +49,17 @@ from ._xmledit import (
     _whole,
     _XmlEdit,
 )
-from ._zip import Package, read_package, write_package
+from ._zip import Package, _with_added, read_package, write_package
+from .check import _problems
 from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, StrPath, ThreeMFError, _named, as_path, format_number
 from .mesh import PAINT_COLOR_ATTR, PAINT_SEAM_ATTR, Affine, Mesh, Vec, _add, _state_code, _sub, paint_color_code
 from .project import (
     _group_units,
+    _holds_project_settings,
     _metadata,
     _one_mesh_object,
     _parse_project,
     _Project,
-    _holds_project_settings,
     _SwapUnit,
     read_mesh,
     read_meshes_and_names,
@@ -143,14 +144,18 @@ def _xy_equivalent(a: Affine, b: Affine) -> bool:
 
 def _write_edits(project: StrPath, package: Package, edits: _PackageEdits, *, scrub: bool) -> None:
     """Renders `edits` over `package` (`_render_edits`), scrubs absolute paths unless `scrub` is
-    False, and writes the result to `project` in place. ThreeMFError, named with `project`, when
-    an entry to edit is missing or is not UTF-8; nothing is written then."""
+    False, checks the result (`check_project`) and writes it to `project` in place. ThreeMFError,
+    named with `project`, when an entry to edit is missing or is not UTF-8, or the result has
+    broken references; nothing is written then."""
     with _named(project):
         texts = _render_edits(package, edits.edits)
     added = edits.add
     if scrub:
         texts, added, _ = _scrubbed_entries(package, texts, added)
     texts = {name: text for name, text in texts.items() if name not in edits.remove}  # a removed entry isn't written
+    result = {info.filename: data for info, data in _with_added(package, texts, set(edits.remove), added)}
+    if problems := _problems(result):
+        raise ThreeMFError(f"{project}: the edit would leave broken references: " + "; ".join(problems))
     write_package(project, package, texts, add=added, remove=edits.remove)
 
 

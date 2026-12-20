@@ -2,6 +2,7 @@
 their print settings, plate layout or thumbnails."""
 
 from ._layout import XY, Layout
+from .check import check_project
 from .common import StrPath, ThreeMFError
 from .mesh import SEAM_BLOCK, SEAM_ENFORCE, Mesh, Seam, Tri, Vec, paint_color_code
 from .project import MeshObject, is_slicer_project, read_mesh, read_meshes, read_meshes_and_names, read_project_objects
@@ -33,6 +34,7 @@ __all__ = [
     "Tri",
     "Vec",
     "apply_print_settings",
+    "check_project",
     "is_slicer_project",
     "paint_color_code",
     "private_paths",

@@ -110,6 +110,12 @@ a part cut in two in the slicer, or a part added — is refused, and left untouc
 `swap_meshes` for those. Per-triangle painting (supports, seams, colours) can't survive a new
 mesh; `SwapReport.dropped_paint` tells you when it was dropped.
 
+Before writing, `swap_mesh` and `swap_meshes` check the edited package (`check_project`): every
+XML entry parses, object ids are unique in each model file, every component `p:path` names an
+entry with a rel, and every `model_settings.config` object, part, plate instance and assemble
+item names an object or build item the root model has. A package that fails is not written
+(`ThreeMFError`). `check_project(path)` runs the same check on any 3MF and lists what it finds.
+
 - Per-triangle filament colours: give the new mesh `colors` (`Mesh(vertices, triangles,
   colors=[...])`, one filament number per triangle, 1..32, 0 = unpainted) and `swap_mesh` writes
   them as the slicer's `paint_color` attribute (`paint_color_code(4) == "1C"`), so the part prints

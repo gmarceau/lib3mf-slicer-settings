@@ -23,15 +23,14 @@ from lib3mf_slicer_settings import (
     apply_print_settings,
     is_slicer_project,
     private_paths,
+    check_project,
     put_3mf,
-    put_3mfs,
     read_mesh,
     read_meshes,
     read_print_settings,
     read_project_objects,
     scrub_paths,
     swap_mesh,
-    swap_meshes,
 )
 from lib3mf_slicer_settings.testing import (
     binary_stl,
@@ -49,7 +48,7 @@ from lib3mf_slicer_settings.testing import (
     two_part_project,
 )
 
-from .conftest import IDENTITY_AT, REAL_ROOT, close, zip_entries
+from .conftest import IDENTITY_AT, REAL_ROOT, close, put_3mfs, swap_meshes, zip_entries
 
 DATA = REAL_ROOT / "tests" / "data"
 CUBE = DATA / "creality_print_7_3_cube.3mf"
@@ -164,6 +163,7 @@ def check_cross_references(entries: dict[str, bytes]) -> None:
 def test_the_real_projects_are_consistent(project: LocalPath) -> None:
     entries = zip_entries(project)
     check_cross_references(entries)
+    assert check_project(project) == []
     assert len(entries) == 15
 
 

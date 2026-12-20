@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import math
+import os
 import zipfile
+from collections.abc import Callable
 
 import pytest
 from plumbum import local
 from plumbum.path.local import LocalPath
 
 import lib3mf_slicer_settings.sections as sections
+from lib3mf_slicer_settings import swap
+from lib3mf_slicer_settings.check import check_project
 from lib3mf_slicer_settings.mesh import Vec
 from lib3mf_slicer_settings.testing import box, creality_project, write_zip
 
@@ -16,6 +20,25 @@ REAL_ROOT = local.path(__file__).dirname.dirname
 IDENTITY_AT = "1 0 0 0 1 0 0 0 1 {x} {y} {z}"
 """A 3MF `transform` attribute template: the identity rotation, translated by {x} {y} {z}."""
 ROT_X_90 = "1 0 0 0 0 1 0 -1 0 {x} {y} {z}"  # y -> z, z -> -y
+
+
+def _checked[**P, R](f: Callable[P, R], path_arg: int) -> Callable[P, R]:
+    """`f`, then check_project on the 3MF it wrote (its argument `path_arg`): every reference
+    in it must resolve."""
+
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        result = f(*args, **kwargs)
+        path = args[path_arg]
+        assert isinstance(path, (str, os.PathLike)) and check_project(path) == [], path
+        return result
+
+    return run
+
+
+swap_meshes = _checked(swap.swap_meshes, 0)
+"""The library's swap_meshes, then check_project on the project it wrote."""
+put_3mfs = _checked(swap.put_3mfs, 1)
+"""The library's put_3mfs, then check_project on dst."""
 
 
 def close(a: Vec, b: Vec, tol: float = 1e-6) -> bool:
