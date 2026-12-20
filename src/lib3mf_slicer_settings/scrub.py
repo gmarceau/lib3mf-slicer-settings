@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator, Mapping
+from typing import NamedTuple
 
 from plumbum.path.local import LocalPath
 
@@ -143,16 +144,26 @@ def _scrubbed_entries(
     return scrubbed, changed
 
 
-def private_paths(path: StrPath) -> list[str]:
-    """The absolute local paths found in the text entries of a 3MF, as "entry: path".
-    Entries that are not UTF-8 text (thumbnails, pictures, ...) are skipped, and so are the
-    3MF's own part names (a `Target`, `PartName` or `p:path` value, a path in /3D, /Metadata or
-    /_rels, an entry of the zip): they start like absolute paths but name parts, not files."""
+class PrivatePath(NamedTuple):
+    """One absolute local path `private_paths` found."""
+
+    entry: str
+    """The name of the zip entry whose text holds it."""
+    path: str
+    """The path as written there (a whole `file://` URL, for one)."""
+
+
+def private_paths(path: StrPath) -> list[PrivatePath]:
+    """The absolute local paths found in the text entries of a 3MF, entry by entry and sorted
+    within an entry. Entries that are not UTF-8 text (thumbnails, pictures, ...) are skipped, and
+    so are the 3MF's own part names (a `Target`, `PartName` or `p:path` value, a path in /3D,
+    /Metadata or /_rels, an entry of the zip): they start like absolute paths but name parts,
+    not files."""
     package = read_package(path)
     parts = frozenset(package.contents)
-    found: list[str] = []
+    found: list[PrivatePath] = []
     for name, text in _utf8_entries(package):
-        found += [f"{name}: {match}" for match in sorted(set(_scrubbed_text(text, parts)[1]))]
+        found += [PrivatePath(name, match) for match in sorted(set(_scrubbed_text(text, parts)[1]))]
     return found
 
 

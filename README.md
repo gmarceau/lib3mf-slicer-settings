@@ -20,7 +20,7 @@ or `str`.
 - **Scrub local paths.** Slicers record the absolute path of every imported file
   (`source_file`), and more in their other text entries, which can reveal private folder names
   when you publish a project. `scrub_paths` cuts them down to the bare file name, wherever in
-  the text entries they sit. `private_paths` lists any that remain.
+  the text entries they sit. `private_paths` lists any that remain, as `(entry, path)` pairs.
 - **Set print settings** (walls, infill, layer height, speeds, fan, ...) in a project, and read
   them back. Only the changed values change in the file; the slicer shows them as changed from
   the selected presets.
@@ -65,7 +65,7 @@ if (report := put_3mf("build/hanger.3mf", "hanger_print.3mf")) is not None:
 
 # Before publishing a project:
 scrub_paths("hanger_print.3mf")        # -> how many source paths were cut down
-assert private_paths("hanger_print.3mf") == []
+assert private_paths("hanger_print.3mf") == []   # else a list of (entry, path) pairs
 ```
 
 ### Print settings

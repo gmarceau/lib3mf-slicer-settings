@@ -8,6 +8,7 @@ import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.project import read_mesh
+from lib3mf_slicer_settings import PrivatePath
 from lib3mf_slicer_settings.scrub import private_paths, scrub_paths
 from lib3mf_slicer_settings.swap import swap_mesh
 from lib3mf_slicer_settings.testing import (
@@ -43,7 +44,7 @@ def test_scrub_paths_keeps_only_the_file_name(tmp: LocalPath, source: str) -> No
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=source)
     before = zip_entries(project)
-    assert private_paths(project) == [f"Metadata/model_settings.config: {source}"]
+    assert private_paths(project) == [PrivatePath("Metadata/model_settings.config", source)]
 
     assert scrub_paths(project) == 1
 
@@ -52,6 +53,18 @@ def test_scrub_paths_keeps_only_the_file_name(tmp: LocalPath, source: str) -> No
     assert list(after) == list(before)
     assert all(after[n] == before[n] for n in before if n != "Metadata/model_settings.config")
     assert 'key="source_file" value="part.3mf"' in after["Metadata/model_settings.config"].decode()
+
+
+def test_private_paths_returns_entry_and_path_pairs(tmp: LocalPath) -> None:
+    """Each hit is an (entry, path) pair: a caller words the line itself, and a Windows path's
+    own colon is no separator to split on."""
+    windows = "C:\\Users\\someone\\x\\part.3mf"
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=windows)
+    (hit,) = private_paths(project)
+    entry, path = hit
+    assert (entry, path) == ("Metadata/model_settings.config", windows)
+    assert hit == PrivatePath(entry="Metadata/model_settings.config", path=windows)
 
 
 def test_scrub_paths_leaves_clean_files_untouched(tmp: LocalPath) -> None:
@@ -79,8 +92,8 @@ def test_scrub_paths_cuts_paths_wherever_they_sit(tmp: LocalPath) -> None:
     before = zip_entries(project)
 
     assert private_paths(project) == [
-        f"Metadata/Slic3r_PE.config: {MAC_SOURCE}",
-        f"Metadata/notes.txt: {MAC_SOURCE}",
+        PrivatePath("Metadata/Slic3r_PE.config", MAC_SOURCE),
+        PrivatePath("Metadata/notes.txt", MAC_SOURCE),
     ]
 
     assert scrub_paths(project) == 2
@@ -115,7 +128,7 @@ def test_scrub_paths_cuts_absolute_paths_outside_the_home_folders(tmp: LocalPath
     forward-slash drive (E:/), which the old grammar never matched."""
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=source)
-    assert private_paths(project) == [f"Metadata/model_settings.config: {source}"]
+    assert private_paths(project) == [PrivatePath("Metadata/model_settings.config", source)]
 
     assert scrub_paths(project) == 1
 
@@ -139,7 +152,7 @@ def test_scrub_paths_cuts_file_urls_to_the_file_name(tmp: LocalPath, url: str) -
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=url)
     before = zip_entries(project)
-    assert private_paths(project) == [f"Metadata/model_settings.config: {url}"]
+    assert private_paths(project) == [PrivatePath("Metadata/model_settings.config", url)]
 
     assert scrub_paths(project) == 1
 
@@ -161,11 +174,11 @@ def test_scrub_paths_cuts_file_urls_next_to_plain_paths(tmp: LocalPath) -> None:
     replace_entry(project, "Metadata/notes.txt", "source: file:///Users/gm/secret/a.stl\n/Users/gm/secret/b.stl\nfile://C:/x.stl\n")
 
     assert private_paths(project) == [
-        "Metadata/project_settings.config: /Users/gm/secret/b.stl",
-        "Metadata/project_settings.config: file:///Users/gm/secret/a.stl",
-        "Metadata/notes.txt: /Users/gm/secret/b.stl",
-        "Metadata/notes.txt: file:///Users/gm/secret/a.stl",
-        "Metadata/notes.txt: file://C:/x.stl",
+        PrivatePath("Metadata/project_settings.config", "/Users/gm/secret/b.stl"),
+        PrivatePath("Metadata/project_settings.config", "file:///Users/gm/secret/a.stl"),
+        PrivatePath("Metadata/notes.txt", "/Users/gm/secret/b.stl"),
+        PrivatePath("Metadata/notes.txt", "file:///Users/gm/secret/a.stl"),
+        PrivatePath("Metadata/notes.txt", "file://C:/x.stl"),
     ]
 
     assert scrub_paths(project) == 5
@@ -235,10 +248,10 @@ def test_scrub_paths_still_cuts_paths_that_only_look_like_part_names(tmp: LocalP
     ]
     replace_entry(project, "Metadata/files.xml", "\n".join(lines) + "\n")
     assert private_paths(project) == [  # sorted, as private_paths lists an entry's paths
-        "Metadata/files.xml: /Users/someone/Metadata/plate.png",
-        "Metadata/files.xml: C:\\3D\\someone\\part.stl",
-        "Metadata/files.xml: \\\\3D\\share\\part.stl",
-        "Metadata/files.xml: file:///Users/someone/part.stl",
+        PrivatePath("Metadata/files.xml", "/Users/someone/Metadata/plate.png"),
+        PrivatePath("Metadata/files.xml", "C:\\3D\\someone\\part.stl"),
+        PrivatePath("Metadata/files.xml", "\\\\3D\\share\\part.stl"),
+        PrivatePath("Metadata/files.xml", "file:///Users/someone/part.stl"),
     ]
 
     assert scrub_paths(project) == 4
@@ -293,8 +306,8 @@ def test_scrub_paths_cuts_paths_in_json_string_values(tmp: LocalPath) -> None:
         project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], settings=json.dumps(settings, indent=4)
     )
     assert private_paths(project) == [
-        f"Metadata/project_settings.config: {MAC_SOURCE}",
-        f"Metadata/project_settings.config: {windows}",
+        PrivatePath("Metadata/project_settings.config", MAC_SOURCE),
+        PrivatePath("Metadata/project_settings.config", windows),
     ]
 
     assert scrub_paths(project) == 2
@@ -346,6 +359,6 @@ def test_swap_mesh_without_scrub_keeps_source_paths(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=MAC_SOURCE)
     swap_mesh(project, box((0, 0, 0), (2, 2, 2)), scrub=False)
-    assert private_paths(project) == [f"Metadata/model_settings.config: {MAC_SOURCE}"]
+    assert private_paths(project) == [PrivatePath("Metadata/model_settings.config", MAC_SOURCE)]
     assert 'key="source_offset_z" value="1"' in zip_entries(project)["Metadata/model_settings.config"].decode()
     assert close(read_mesh(project).size(), (2, 2, 2))
