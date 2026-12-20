@@ -33,6 +33,11 @@ PATH_CANDIDATE_RE = re.compile(
     r'(?<![\w.:/\\~<])(?i:file:/{0,3})?'
     r'(?P<path>(?:[A-Za-z]:[/\\]|[/\\]{1,2}[\w.@~$-]+[/\\])(?:[^,;"<>\r\n]|[,;](?![ \t]))*)'
 )
+# What a part name looks like in the 3MF's own XML: the value of a Target (rels files), PartName
+# ([Content_Types].xml) or p:path (component) attribute, or a rooted path starting in one of the
+# package's top folders. Such a name points inside the zip, whether or not that entry exists.
+PART_ATTRIBUTE_STARTS = tuple(f"{name}={quote}" for name in ("Target", "PartName", "p:path") for quote in "\"'")
+PACKAGE_FOLDER_RE = re.compile(r"[/\\](?:3D|Metadata|_rels)[/\\]")
 # A JSON string literal, escapes included. Scanned from the start of a valid JSON text, every
 # match is one whole string: outside strings, JSON has no quote character.
 JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
@@ -43,17 +48,30 @@ def _bare_name(path: str) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1]
 
 
+def _names_a_part(text: str, m: re.Match[str], parts: frozenset[str]) -> bool:
+    """Whether the PATH_CANDIDATE_RE match `m` in `text` names a part of the 3MF, not a file.
+    Part names start like absolute paths, and a rels Target or a component's p:path may name an
+    entry that is not in the zip, so a part name is any of: an entry of the zip (`parts`), a
+    value right after a part-name attribute, or a path in one of the package's top folders. A
+    file URL always names a file."""
+    path = m["path"]
+    return m.group() == path and (
+        path[1:] in parts
+        or text.endswith(PART_ATTRIBUTE_STARTS, 0, m.start())
+        or PACKAGE_FOLDER_RE.match(path) is not None
+    )
+
+
 def _path_matches(text: str, parts: frozenset[str]) -> list[re.Match[str]]:
     """The runs of `text` that hold an absolute path (a file URL included), as its
-    PATH_CANDIDATE_RE matches whose `path` plumbum's LocalPath(...).is_absolute() accepts. Not
-    accepted: the 3MF's own part names (`parts`: a `Target` or `p:path` value like
-    /3D/3dmodel.model starts like an absolute path but names an entry of the zip, not a file).
-    LocalPath, not as_path: as_path goes through local.path(), which joins a relative path onto
-    the current directory — every run would come out absolute."""
+    PATH_CANDIDATE_RE matches whose `path` plumbum's LocalPath(...).is_absolute() accepts and
+    that name no part of the 3MF. LocalPath, not as_path: as_path goes through local.path(),
+    which joins a relative path onto the current directory — every run would come out
+    absolute."""
     return [
         m
         for m in PATH_CANDIDATE_RE.finditer(text)
-        if m["path"][1:] not in parts and LocalPath(m["path"]).is_absolute()
+        if not _names_a_part(text, m, parts) and LocalPath(m["path"]).is_absolute()
     ]
 
 
@@ -128,8 +146,8 @@ def _scrubbed_entries(
 def private_paths(path: StrPath) -> list[str]:
     """The absolute local paths found in the text entries of a 3MF, as "entry: path".
     Entries that are not UTF-8 text (thumbnails, pictures, ...) are skipped, and so are the
-    3MF's own part names (`Target`, `p:path`): they start like absolute paths but name entries
-    of the zip, not files."""
+    3MF's own part names (a `Target`, `PartName` or `p:path` value, a path in /3D, /Metadata or
+    /_rels, an entry of the zip): they start like absolute paths but name parts, not files."""
     package = read_package(path)
     parts = frozenset(package.contents)
     found: list[str] = []

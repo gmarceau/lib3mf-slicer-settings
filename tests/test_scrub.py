@@ -201,6 +201,54 @@ def test_scrub_paths_leaves_the_3mfs_own_part_names_alone(tmp: LocalPath) -> Non
     assert zip_entries(project) == before
 
 
+def test_scrub_paths_leaves_part_names_of_missing_entries_alone(tmp: LocalPath) -> None:
+    """A part name need not match an entry: a rels Target to a thumbnail the zip does not hold,
+    a PartName, a component's p:path, or a mention of a package top folder in prose are part
+    names, not files — whether the value is a whole attribute value or sits in a top folder."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    parts = (
+        '<Relationship Target="/Metadata/plate_1_small.png" Id="rel1" Type="thumbnail"/>\n'
+        '<Override PartName="/Custom/missing.bin" ContentType="application/octet-stream"/>\n'
+        '<component p:path="/Other/object_9.model" objectid="1"/>\n'
+        "see /3D/Objects/object_9.model and /_rels/other.rels and /Metadata/plate_2.png\n"
+    )
+    replace_entry(project, "Metadata/parts.xml", parts)
+    before = zip_entries(project)
+    assert "Metadata/plate_1_small.png" not in before and "Custom/missing.bin" not in before
+    assert private_paths(project) == []
+    assert scrub_paths(project) == 0
+    assert zip_entries(project) == before
+
+
+def test_scrub_paths_still_cuts_paths_that_only_look_like_part_names(tmp: LocalPath) -> None:
+    """Only a rooted path starting in a top folder, or the whole value of a part-name attribute,
+    is a part name: a home folder holding a Metadata folder, a drive-letter or UNC path through
+    3D, and an external Target that is a file URL are files."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    lines = [
+        "/Users/someone/Metadata/plate.png",
+        "C:\\3D\\someone\\part.stl",
+        "\\\\3D\\share\\part.stl",
+        '<Relationship Target="file:///Users/someone/part.stl" TargetMode="External"/>',
+    ]
+    replace_entry(project, "Metadata/files.xml", "\n".join(lines) + "\n")
+    assert private_paths(project) == [  # sorted, as private_paths lists an entry's paths
+        "Metadata/files.xml: /Users/someone/Metadata/plate.png",
+        "Metadata/files.xml: C:\\3D\\someone\\part.stl",
+        "Metadata/files.xml: \\\\3D\\share\\part.stl",
+        "Metadata/files.xml: file:///Users/someone/part.stl",
+    ]
+
+    assert scrub_paths(project) == 4
+
+    assert private_paths(project) == []
+    assert zip_entries(project)["Metadata/files.xml"].decode() == (
+        'plate.png\npart.stl\npart.stl\n<Relationship Target="part.stl" TargetMode="External"/>\n'
+    )
+
+
 GCODE_SETTINGS: dict[str, object] = {
     "change_filament_gcode": "M620 S[next_extruder]A\nG1 E23.7 F{flush_volumetric_speeds[previous_extruder]/2.4053*60}\n"
     "G1 E{90 * 0.02} F60\nG1 E{90 * 0.18} F{filament_max_volumetric_speed[initial_extruder]/2.4053*60}\n",
