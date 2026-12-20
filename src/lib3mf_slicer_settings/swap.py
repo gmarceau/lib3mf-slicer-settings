@@ -474,11 +474,16 @@ class _Added(NamedTuple):
     name: str | None
 
 
-def _uuid_edit(elem: ET.Element, element: bytes, prefix: str | None) -> list[_XmlEdit]:
-    """A fresh p:UUID for the copy (`element`) of `elem`, when `elem` has one."""
+def _uuid_edit(elem: ET.Element, at: _Span, prefix: str | None) -> list[_XmlEdit]:
+    """A fresh p:UUID for the copy of `elem` at `at`, when `elem` has one."""
     if prefix is None or elem.get(_q("UUID", PROD_NS)) is None:
         return []
-    return [_SetAttribute(_whole(element), f"{prefix}:UUID", str(uuid.uuid4()))]
+    return [_SetAttribute(at, f"{prefix}:UUID", str(uuid.uuid4()))]
+
+
+def _within(inner: _Span, outer: _Span) -> _Span:
+    """The span `inner`, found in a file, in the copy of the element at `outer` that holds it."""
+    return _Span(*(at - outer.tag_start for at in inner))
 
 
 def _metadata_edits(element: bytes, values: Mapping[str, str], what: str) -> list[_XmlEdit]:
@@ -498,133 +503,194 @@ def _transform_text(t: Affine) -> str:
     return " ".join(format_number(x) for x in t.m)
 
 
-def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) -> tuple[_PackageEdits, list[SwapReport]]:
-    """The edits that add each of `added` as an object cloned from `template` (the project's
-    last unit; its last copy), and their reports (`added` set, no `old_size`). Each new mesh is
-    centred on the origin of its object, placed by a build item with the template's rotation
-    (its copy's whole world transform, less the shift), its centre at its `xy` and its lowest
-    point at the template's lowest world Z. A new model file (the template file's header around
-    a copy of the template's mesh <object> holding the new mesh) and its rel in
-    3D/_rels/3dmodel.model.rels; a root <object> with one <component> (no transform); a build
-    <item> after the last one; fresh p:UUIDs where the template has them. The template's mesh is
-    in a model file of its own, placed by a parent (the caller checks). When the project has
-    model_settings.config: a copy of the template's <object> block
-    (extruder and overrides kept; only the template's part, its id the new mesh object's; the name;
-    identity `matrix`; source_offset_* set to the new mesh's centre), a <model_instance> after the
-    last one of the template's plate (instance 0, a fresh identify_id), and an <assemble_item>
-    after the last one, when the template has them. A name with no settings record to hold it goes
-    in the `name` attribute of the mesh <object>."""
-    contents = project.package.contents
-    root_spans = project.root.spans
-    graph = project.graph
-    root_raw = contents[DEFAULT_ROOT_MODEL]
-    last = template.placements[-1]
-    root_id = last.parent
-    assert root_id is not None  # the caller refuses a template placed directly
-    last_object = list(graph.objects.values())[-1]
-    template_item = graph.items[graph.items_of[root_id][-1]]
-    lowest = min(last.world.apply(v)[2] for v in template.mesh.vertices)
-    linear = Affine((*last.world.m[:9], 0.0, 0.0, 0.0))
+class _Template(NamedTuple):
+    """What every added object copies from the template (the project's last unit; its last
+    copy), worked out once: its placement, the elements to clone and where the copies go."""
+
+    unit: _SwapUnit
+    parent_id: str
+    """The root-model parent object that places the template's last copy."""
+    lowest: float
+    """The template's lowest world Z: each added object stands there."""
+    linear: Affine
+    """The rotation (no shift) of the template's last copy."""
+    root_prefix: str
+    """The root model's prefix for the production namespace."""
+    mesh_object: ET.Element
+    """The template's mesh <object>, in its own model file."""
+    settings_block: ET.Element | None
+    """The parent's <object> block of model_settings.config."""
+    instance: ET.Element | None
+    """The parent's plate <model_instance>."""
+    instance_after: ET.Element | None
+    """The last <model_instance> of that plate: added ones go after it."""
+    assemble_item: ET.Element | None
+    """The parent's <assemble_item>."""
+
+
+def _template(project: _Project, unit: _SwapUnit) -> _Template:
+    """The `_Template` of `unit`. ThreeMFError when the root model declares no production prefix
+    (a new component needs p:path)."""
+    last = unit.placements[-1]
+    parent_id = last.parent
+    assert parent_id is not None  # the caller refuses a template placed directly
     root_prefix = project.root.prefixes.get(PROD_NS)
     if root_prefix is None:
         raise ThreeMFError(f"{DEFAULT_ROOT_MODEL} declares no prefix for {PROD_NS}, needed for p:path")
-
-    file_raw = contents[template.file]
-    template_model = project.models[template.file]
-    model, model_spans = template_model.tree, template_model.spans
-    file_objects = list(model.iter(_q("object")))
-    template_obj = next(o for o in file_objects if o.get("id") == template.id)
-    obj_span = model_spans[template_obj]
-    mesh_span = model_spans[next(e for e in template_obj if e.tag == _q("mesh"))]
-    mesh_indent = mesh_span.indent(file_raw)
-    file_prefix = template_model.prefixes.get(PROD_NS)
-    mesh_in_obj = _Span(*(at - obj_span.tag_start for at in mesh_span))  # in the copy of the <object>
-
-    settings_block: ET.Element | None = None
-    template_instance: ET.Element | None = None
-    instance_after: ET.Element | None = None
-    template_assembled: ET.Element | None = None
+    mesh_object = next(o for o in project.models[unit.file].tree.iter(_q("object")) if o.get("id") == unit.id)
+    settings_block = instance = instance_after = assemble_item = None
     if project.settings is not None:
         config = project.settings.tree
-        settings_block = next((o for o in config.findall("object") if o.get("id") == root_id), None)
+        settings_block = next((o for o in config.findall("object") if o.get("id") == parent_id), None)
         for plate in config.iter("plate"):
             instances = plate.findall("model_instance")
-            for instance in instances:
-                if _metadata(instance, "object_id") == root_id:
-                    template_instance, instance_after = instance, instances[-1]
-        template_assembled = next((a for a in config.iter("assemble_item") if a.get("object_id") == root_id), None)
+            for candidate in instances:
+                if _metadata(candidate, "object_id") == parent_id:
+                    instance, instance_after = candidate, instances[-1]
+        assemble_item = next((a for a in config.iter("assemble_item") if a.get("object_id") == parent_id), None)
+    return _Template(
+        unit,
+        parent_id,
+        min(last.world.apply(v)[2] for v in unit.mesh.vertices),
+        Affine((*last.world.m[:9], 0.0, 0.0, 0.0)),
+        root_prefix,
+        mesh_object,
+        settings_block,
+        instance,
+        instance_after,
+        assemble_item,
+    )
 
+
+def _placed(t: _Template, a: _Added) -> tuple[Mesh, Affine]:
+    """`a`'s mesh centred on its object's origin, and the build item transform that turns it like
+    the template, centres it at `a.xy` and stands it at the template's lowest Z."""
+    center = a.mesh.center()
+    local = [_sub(v, center) for v in a.mesh.vertices]
+    lo, hi = _world_box(local, t.linear)
+    shift = (a.xy[0] - (lo[0] + hi[0]) / 2, a.xy[1] - (lo[1] + hi[1]) / 2, t.lowest - lo[2])
+    return Mesh(local, a.mesh.triangles, a.mesh.colors, a.mesh.seams), Affine((*t.linear.m[:9], *shift))
+
+
+def _model_file_text(project: _Project, t: _Template, a: _Added, mesh: Mesh, name: str | None) -> str:
+    """The new model file: the template file's header and footer around a copy of the template's
+    mesh <object>, its id `a.ids.child`, holding `mesh`, with a fresh p:UUID and `name` when given."""
+    file = t.unit.file
+    raw = project.package.contents[file]
+    parsed = project.models[file]
+    spans = parsed.spans
+    objects = list(parsed.tree.iter(_q("object")))
+    obj_span = spans[t.mesh_object]
+    mesh_span = spans[next(e for e in t.mesh_object if e.tag == _q("mesh"))]
+    element = obj_span.element(raw)
+    edits: list[_XmlEdit] = [
+        _SetAttribute(_whole(element), "id", a.ids.child),
+        _Replace(_within(mesh_span, obj_span), _mesh_xml(mesh, mesh_span.indent(raw))),
+        *_uuid_edit(t.mesh_object, _whole(element), parsed.prefixes.get(PROD_NS)),
+    ]
+    if name is not None:
+        edits.append(_SetAttribute(_whole(element), "name", name))
+    head = raw[: spans[objects[0]].indent_start].decode("utf-8") + obj_span.indent(raw)
+    return head + _apply_edits(element, edits, file) + raw[spans[objects[-1]].end :].decode("utf-8")
+
+
+def _parent_object_text(project: _Project, t: _Template, a: _Added) -> str:
+    """A copy of the template's root-model parent <object>, its id `a.ids.parent`, keeping only
+    the <component> that places the template's mesh, now placing the new model file's object
+    with no transform; fresh p:UUIDs where the template has them."""
+    raw = project.package.contents[DEFAULT_ROOT_MODEL]
+    spans = project.root.spans
+    parent = project.graph.objects[t.parent_id]
+    span = spans[parent]
+    element = span.element(raw)
+    edits: list[_XmlEdit] = [
+        _SetAttribute(_whole(element), "id", a.ids.parent),
+        *_uuid_edit(parent, _whole(element), t.root_prefix),
+    ]
+    template_key = (t.unit.file, t.unit.id)
+    for component, key in project.graph.components[t.parent_id]:
+        at = _within(spans[component], span)
+        if key != template_key:
+            edits.append(_Remove(at))
+            continue
+        edits += [
+            _SetAttribute(at, f"{t.root_prefix}:path", "/" + a.ids.file),
+            _SetAttribute(at, "objectid", a.ids.child),
+            _SetAttribute(at, "transform", _transform_text(Affine())),
+            *_uuid_edit(component, at, t.root_prefix),
+        ]
+    return _apply_edits(element, edits, DEFAULT_ROOT_MODEL)
+
+
+def _item_text(project: _Project, t: _Template, a: _Added, transform: Affine) -> str:
+    """A copy of the build <item> that places the template's parent, placing `a`'s parent by
+    `transform`, with a fresh p:UUID where the template has one."""
+    raw = project.package.contents[DEFAULT_ROOT_MODEL]
+    item = project.graph.items[project.graph.items_of[t.parent_id][-1]]
+    element = project.root.spans[item].element(raw)
+    edits: list[_XmlEdit] = [
+        _SetAttribute(_whole(element), "objectid", a.ids.parent),
+        _SetAttribute(_whole(element), "transform", _transform_text(transform)),
+        *_uuid_edit(item, _whole(element), t.root_prefix),
+    ]
+    return _apply_edits(element, edits, DEFAULT_ROOT_MODEL)
+
+
+def _settings_edits(project: _Project, t: _Template, a: _Added, transform: Affine) -> list[_XmlEdit]:
+    """The model_settings.config edits that add `a`: a copy of the template's <object> block
+    (`_block_edits`) after the last one, a <model_instance> after the last one of the template's
+    plate (instance 0, a fresh identify_id), and an <assemble_item> after the last one, each when
+    the template has one."""
+    assert project.settings is not None
+    raw = project.package.contents[MODEL_SETTINGS]
+    config, spans = project.settings.tree, project.settings.spans
+    edits: list[_XmlEdit] = []
+    if t.settings_block is not None:
+        element = spans[t.settings_block].element(raw)
+        block = _apply_edits(element, _block_edits(element, t.unit, a, a.ids.parent), MODEL_SETTINGS)
+        edits.append(_InsertAfter(spans[config.findall("object")[-1]], block))
+    if t.instance is not None and t.instance_after is not None:
+        element = spans[t.instance].element(raw)
+        values = {"object_id": a.ids.parent, "instance_id": "0", "identify_id": a.ids.identify}
+        instance = _apply_edits(element, _metadata_edits(element, values, MODEL_SETTINGS), MODEL_SETTINGS)
+        edits.append(_InsertAfter(spans[t.instance_after], instance))
+    if t.assemble_item is not None:
+        element = spans[t.assemble_item].element(raw)
+        assembled_edits: list[_XmlEdit] = [
+            _SetAttribute(_whole(element), "object_id", a.ids.parent),
+            _SetAttribute(_whole(element), "instance_id", "0"),
+            _SetAttribute(_whole(element), "transform", _transform_text(transform)),
+        ]
+        assembled = _apply_edits(element, assembled_edits, MODEL_SETTINGS)
+        edits.append(_InsertAfter(spans[list(config.iter("assemble_item"))[-1]], assembled))
+    return edits
+
+
+def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) -> tuple[_PackageEdits, list[SwapReport]]:
+    """The edits that add each of `added` as an object cloned from `template` (the project's
+    last unit; its last copy), and their reports (`added` set, no `old_size`): a new model file
+    (`_model_file_text`) and its rel in 3D/_rels/3dmodel.model.rels; a root parent <object>
+    (`_parent_object_text`) after the last one; a build <item> (`_item_text`) after the last
+    one, placed by `_placed`; and, when the project has model_settings.config, its records
+    (`_settings_edits`). The template's mesh is in a model file of its own, placed by a parent
+    (the caller checks). A name with no settings record to hold it goes in the `name` attribute
+    of the mesh <object>."""
+    t = _template(project, template)
+    graph, root_spans = project.graph, project.root.spans
+    last_object = list(graph.objects.values())[-1]
     edits: dict[str, list[_XmlEdit]] = {}
     add: dict[str, str] = {}
     reports: list[SwapReport] = []
     for a in added:
-        center = a.mesh.center()
-        local = [_sub(v, center) for v in a.mesh.vertices]
-        lo, hi = _world_box(local, linear)
-        shift = (a.xy[0] - (lo[0] + hi[0]) / 2, a.xy[1] - (lo[1] + hi[1]) / 2, lowest - lo[2])
-        transform = Affine((*linear.m[:9], *shift))
-        mesh = Mesh(local, a.mesh.triangles, a.mesh.colors, a.mesh.seams)
-        name_in_settings = a.name is not None and settings_block is not None
-
-        element = obj_span.element(file_raw)
-        obj_edits: list[_XmlEdit] = [
-            _SetAttribute(_whole(element), "id", a.ids.child),
-            _Replace(mesh_in_obj, _mesh_xml(mesh, mesh_indent)),
-            *_uuid_edit(template_obj, element, file_prefix),
-        ]
-        if a.name is not None and not name_in_settings:
-            obj_edits.append(_SetAttribute(_whole(element), "name", a.name))
-        obj_text = _apply_edits(element, obj_edits, template.file)
-        first, end = model_spans[file_objects[0]].indent_start, model_spans[file_objects[-1]].end
-        head = file_raw[:first].decode("utf-8") + obj_span.indent(file_raw)
-        add[a.ids.file] = head + obj_text + file_raw[end:].decode("utf-8")
-        parent = graph.objects[root_id]
-        ind = root_spans[parent].indent(root_raw)
-        uuid_attr = f' {root_prefix}:UUID="{uuid.uuid4()}"' if parent.get(_q("UUID", PROD_NS)) else ""
-        comp_uuid = (
-            f' {root_prefix}:UUID="{uuid.uuid4()}"' if any(c.get(_q("UUID", PROD_NS)) for c, _ in graph.components[root_id]) else ""
-        )
-        edits.setdefault(DEFAULT_ROOT_MODEL, []).append(
-            _InsertAfter(
-                root_spans[last_object],
-                f'<object id="{a.ids.parent}"{uuid_attr} type="model">\n{ind} <components>\n'
-                f'{ind}  <component {root_prefix}:path="/{a.ids.file}" objectid="{a.ids.child}"{comp_uuid}'
-                f' transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
-                f"{ind} </components>\n{ind}</object>",
-            )
-        )
-        element = root_spans[template_item].element(root_raw)
-        item_edits: list[_XmlEdit] = [
-            _SetAttribute(_whole(element), "objectid", a.ids.parent),
-            _SetAttribute(_whole(element), "transform", _transform_text(transform)),
-            *_uuid_edit(template_item, element, root_prefix),
-        ]
-        edits.setdefault(DEFAULT_ROOT_MODEL, []).append(
-            _InsertAfter(root_spans[graph.items[-1]], _apply_edits(element, item_edits, DEFAULT_ROOT_MODEL))
-        )
-
+        mesh, transform = _placed(t, a)
+        in_attribute = a.name if t.settings_block is None else None
+        add[a.ids.file] = _model_file_text(project, t, a, mesh, in_attribute)
+        edits.setdefault(DEFAULT_ROOT_MODEL, []).extend([
+            _InsertAfter(root_spans[last_object], _parent_object_text(project, t, a)),
+            _InsertAfter(root_spans[graph.items[-1]], _item_text(project, t, a, transform)),
+        ])
         if project.settings is not None:
-            settings_raw = contents[MODEL_SETTINGS]
-            config, spans = project.settings.tree, project.settings.spans
-            if settings_block is not None:
-                element = spans[settings_block].element(settings_raw)
-                block = _apply_edits(element, _block_edits(element, template, a, a.ids.parent), MODEL_SETTINGS)
-                edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[config.findall("object")[-1]], block))
-            if template_instance is not None and instance_after is not None:
-                element = spans[template_instance].element(settings_raw)
-                values = {"object_id": a.ids.parent, "instance_id": "0", "identify_id": a.ids.identify}
-                instance_text = _apply_edits(element, _metadata_edits(element, values, MODEL_SETTINGS), MODEL_SETTINGS)
-                edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[instance_after], instance_text))
-            if template_assembled is not None:
-                element = spans[template_assembled].element(settings_raw)
-                assembled_edits: list[_XmlEdit] = [
-                    _SetAttribute(_whole(element), "object_id", a.ids.parent),
-                    _SetAttribute(_whole(element), "instance_id", "0"),
-                    _SetAttribute(_whole(element), "transform", _transform_text(transform)),
-                ]
-                assembled = _apply_edits(element, assembled_edits, MODEL_SETTINGS)
-                last_assembled = list(config.iter("assemble_item"))[-1]
-                edits.setdefault(MODEL_SETTINGS, []).append(_InsertAfter(spans[last_assembled], assembled))
+            edits.setdefault(MODEL_SETTINGS, []).extend(_settings_edits(project, t, a, transform))
         shown = a.name if a.name is not None else template.name
         reports.append(SwapReport(1, None, a.mesh.size(), False, shown, True))
 

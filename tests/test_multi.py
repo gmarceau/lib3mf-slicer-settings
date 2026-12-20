@@ -665,6 +665,23 @@ def test_swap_meshes_adds_with_the_root_models_own_production_prefix(tmp: LocalP
     assert [m.size() for m in read_meshes(project)] == [A.size(), B.size()]
 
 
+def test_swap_meshes_adds_with_a_prefixed_core_namespace(tmp: LocalPath) -> None:
+    """A root model that binds the core namespace to `m` (every element written m:...): the added
+    parent object and build item are clones, so they are m: too, and read back."""
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+    entries = zip_entries(project)
+    root = entries["3D/3dmodel.model"].decode()
+    root = re.sub(r"<(/?)(\w+)([\s/>])", r"<\1m:\2\3", root.replace(' xmlns="', ' xmlns:m="', 1))
+    write_zip(project, {**entries, "3D/3dmodel.model": root})
+
+    swap_meshes(project, [A, B])
+
+    after = zip_entries(project)["3D/3dmodel.model"].decode()
+    assert after.count("<m:object ") == 2 and after.count("<m:item ") == 2 and "<object " not in after
+    assert [m.size() for m in read_meshes(project)] == [A.size(), B.size()]
+
+
 def test_swap_meshes_adds_one_part_of_a_two_part_parent(tmp: LocalPath) -> None:
     """Cloned from the last part ("right", extruder 2) of a two-part parent: the new model file
     holds one mesh object, the new settings block one part."""
@@ -680,6 +697,10 @@ def test_swap_meshes_adds_one_part_of_a_two_part_parent(tmp: LocalPath) -> None:
     block = settings[settings.index('<object id="5">') :]
     block = block[: block.index("</object>")]
     assert re.findall(r'<part id="(\d+)"', block) == ["4"]
+    root = after["3D/3dmodel.model"].decode()
+    parent = root[root.index('<object id="5"') :]
+    parent = parent[: parent.index("</object>")]
+    assert re.findall(r'<component [^>]*objectid="(\d+)"', parent) == ["4"]
     assert re.findall(r'key="extruder" value="(\d+)"', block) == ["1", "2"]
     assert [(o.parent, o.id, o.name) for o in read_project_objects(project)] == [
         ("3", "1", "left"), ("3", "2", "right"), ("5", "4", "third")
