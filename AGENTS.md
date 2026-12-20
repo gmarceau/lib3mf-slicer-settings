@@ -13,15 +13,30 @@ This project uses **bd** (beads) for issue tracking. Run `bd prime` for full wor
 > source of truth; don't `bd import` during normal operation; don't
 > reach for third-party Dolt hosting before trying the default).
 
-## Quick Reference
+## Build & test
+
+Python 3.12+, dependencies managed with uv, checks run through go-task:
 
 ```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work atomically
-bd close <id>         # Complete work
-bd dolt push          # Push beads data to remote
+task            # pytest + mypy --strict; both must pass before closing a bead
+task test       # pytest
+task typecheck  # mypy --strict, over src/ and tests/
 ```
+
+Keep Taskfile `cmds` single commands with no shell code (tests/test_taskfile.py
+enforces it); anything shell-like belongs in a Python script.
+
+## Conventions
+
+- Internal library, not published: its only users are the owner's projects in
+  `~/code/3d-printing`. Keep it simple: public API changes are fine; no
+  defensive validation of caller input (slicers validate and auto-fix meshes);
+  no new error wrapping.
+- Docstrings: brief, plain-worded, TLDR-like; say what the code does now, not
+  what it used to do.
+- Tests run on real 3MF zips built by the builders in `testing.py`, and read
+  back what the library wrote — no mocks of the library under test, no
+  hand-built fixtures through raw `zipfile`.
 
 ## Non-Interactive Shell Commands
 
