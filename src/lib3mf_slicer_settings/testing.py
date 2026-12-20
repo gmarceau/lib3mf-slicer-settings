@@ -127,16 +127,13 @@ def _object_model(mesh: Mesh, object_id: str, paint: bool = False) -> str:
     return MODEL_HEAD + mesh_xml(mesh, object_id, paint) + " </resources>\n <build/>\n</model>\n"
 
 
-def _model_settings(
-    source_offset: Vec, source_file: str | None, records: Iterable[tuple[int, int]] = ((101, 1),)
-) -> str:
-    """The Metadata/model_settings.config text of the fake projects: an <object> for each (root
-    object id, part id) of `records` (by default object 101, part 1), with that one part
-    carrying the source_file (when given) and source_offset_* records."""
+def _model_settings(source_offset: Vec, records: Iterable[tuple[int, int]] = ((101, 1),)) -> str:
+    """The Metadata/model_settings.config text of the bare fake projects: an <object> for each
+    (root object id, part id) of `records` (by default object 101, part 1), with one part carrying
+    the source_offset_* records."""
     ox, oy, oz = source_offset
-    source = f'<metadata key="source_file" value="{source_file}"/>' if source_file is not None else ""
     objects = "".join(
-        f'<object id="{oid}"><part id="{pid}">{source}'
+        f'<object id="{oid}"><part id="{pid}">'
         f'<metadata key="source_offset_x" value="{ox}"/><metadata key="source_offset_y" value="{oy}"/>'
         f'<metadata key="source_offset_z" value="{oz}"/></part></object>'
         for oid, pid in records
@@ -216,36 +213,7 @@ def _shared_child_project(path: StrPath, mesh: Mesh, root: str, parents: int = 1
     files and a thumbnail."""
     records = [(100 + k, 1) for k in range(1, parents + 1)]
     _write_project(
-        path, root, {"3D/Objects/object_1.model": _object_model(mesh, "1")}, _model_settings((0.0, 0.0, 0.0), None, records)
-    )
-
-
-def creality_project(
-    path: StrPath,
-    objects: Iterable[tuple[Mesh, str]],
-    source_offset: Vec = (0.0, 0.0, 0.0),
-    paint: bool = False,
-    source_file: str | None = None,
-    settings: str | bytes = MINIMAL_SETTINGS_JSON,
-) -> None:
-    """Like a Creality Print / Orca project: each mesh (already centred) in 3D/Objects/, placed by
-    a component in the root model and a build item with `transform`, plus settings files
-    (`settings` is the content of Metadata/project_settings.config). Each root object has a
-    model_settings.config record of one part, with the `source_file` and `source_offset` records
-    of a part imported from a file."""
-    meshes = list(objects)
-    resources, items, object_files = "", "", {}
-    for i, (mesh, transform) in enumerate(meshes, start=1):
-        parent = 100 + i
-        resources += (
-            f'  <object id="{parent}" type="model"><components><component p:path="/3D/Objects/object_{i}.model" '
-            f'objectid="{i}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
-        )
-        items += f'<item objectid="{parent}" transform="{transform}" printable="1"/>'
-        object_files[f"3D/Objects/object_{i}.model"] = _object_model(mesh, str(i), paint)
-    records = [(100 + i, i) for i in range(1, len(meshes) + 1)]
-    _write_project(
-        path, _root_model(resources, items), object_files, _model_settings(source_offset, source_file, records), settings
+        path, root, {"3D/Objects/object_1.model": _object_model(mesh, "1")}, _model_settings((0.0, 0.0, 0.0), records)
     )
 
 
@@ -311,7 +279,7 @@ def nested_components_project(path: StrPath, mesh: Mesh) -> None:
             ),
             "3D/Objects/object_2.model": _object_model(mesh, "1"),
         },
-        _model_settings((0.0, 0.0, 0.0), None),
+        _model_settings((0.0, 0.0, 0.0)),
     )
 
 
@@ -363,44 +331,71 @@ def _plate_and_assemble(object_ids: Iterable[int], transforms: Iterable[str]) ->
 
 
 def named_project(
-    path: StrPath, parts: Iterable[tuple[Mesh, str, str]], *, item_order: Iterable[int] | None = None
+    path: StrPath,
+    parts: Iterable[tuple[Mesh, str, str]],
+    *,
+    item_order: Iterable[int] | None = None,
+    paint: bool = False,
+    settings: str | bytes = MINIMAL_SETTINGS_JSON,
+    source_file: str | None = None,
+    source_offset: Vec | None = None,
 ) -> None:
     """A Creality Print-style project of several named objects. Part K (1-based) of `parts`, a
     (mesh, transform, name), is object K of 3D/Objects/object_K.model (the mesh already centred),
     placed by root object 100+K with a component and by a build item with `transform`. Its
-    model_settings.config block names it, gives it extruder K and source_offset_* (K, 2K, 3K), and
-    the plate and <assemble> list it. `item_order` (1-based part numbers) orders the build items;
-    by default they follow `parts`."""
+    model_settings.config block names it, gives it extruder K, a source_file (`source_file`, else
+    "<name>.stl") and source_offset_* (`source_offset`, else K, 2K, 3K), and the plate and
+    <assemble> list it. `item_order` (1-based part numbers) orders the build items; by default
+    they follow `parts`. With `paint`, every triangle carries a paint attribute. `settings` is the
+    content of Metadata/project_settings.config."""
     meshes = list(parts)
-    resources, items, object_files, settings = "", {}, {}, ""
+    resources, items, object_files, records = "", {}, {}, ""
     for k, (mesh, transform, name) in enumerate(meshes, start=1):
         resources += (
             f'  <object id="{100 + k}" type="model"><components><component p:path="/3D/Objects/object_{k}.model" '
             f'objectid="{k}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object>\n'
         )
         items[k] = f'<item objectid="{100 + k}" transform="{transform}" printable="1"/>'
-        object_files[f"3D/Objects/object_{k}.model"] = _object_model(mesh, str(k))
-        settings += _settings_object(
+        object_files[f"3D/Objects/object_{k}.model"] = _object_model(mesh, str(k), paint)
+        ox, oy, oz = source_offset if source_offset is not None else (k, 2 * k, 3 * k)
+        records += _settings_object(
             100 + k,
             k,
             name,
             k,
             [
                 '<metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
-                f'<metadata key="source_file" value="{name}.stl"/>',
-                f'<metadata key="source_offset_x" value="{k}"/>',
-                f'<metadata key="source_offset_y" value="{2 * k}"/>',
-                f'<metadata key="source_offset_z" value="{3 * k}"/>',
+                f'<metadata key="source_file" value="{source_file if source_file is not None else name + ".stl"}"/>',
+                f'<metadata key="source_offset_x" value="{ox}"/>',
+                f'<metadata key="source_offset_y" value="{oy}"/>',
+                f'<metadata key="source_offset_z" value="{oz}"/>',
             ],
         )
     order = list(item_order) if item_order is not None else list(items)
-    settings += _plate_and_assemble([100 + k for k in order], [meshes[k - 1][1] for k in order])
+    records += _plate_and_assemble([100 + k for k in order], [meshes[k - 1][1] for k in order])
     _write_project(
         path,
         _root_model(resources, "".join(items[k] for k in order)),
         object_files,
-        f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n{settings}</config>\n',
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<config>\n{records}</config>\n',
+        settings,
     )
+
+
+def creality_project(
+    path: StrPath,
+    objects: Iterable[tuple[Mesh, str]],
+    source_offset: Vec = (0.0, 0.0, 0.0),
+    paint: bool = False,
+    source_file: str | None = None,
+    settings: str | bytes = MINIMAL_SETTINGS_JSON,
+) -> None:
+    """named_project of the (already centred) meshes of `objects`, each with its `transform`,
+    named "part1", "part2", ...: one record per object, every part with the same `source_file`
+    (default "<name>.stl") and `source_offset` (default the origin). `paint` and `settings` as in
+    named_project."""
+    parts = [(mesh, transform, f"part{k}") for k, (mesh, transform) in enumerate(objects, start=1)]
+    named_project(path, parts, paint=paint, settings=settings, source_file=source_file, source_offset=source_offset)
 
 
 TWO_PART_COMPONENTS = ("1 0 0 0 1 0 0 0 1 -20 0 0", "1 0 0 0 1 0 0 0 1 20 0 0")

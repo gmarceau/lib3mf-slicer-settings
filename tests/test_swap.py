@@ -223,11 +223,6 @@ GOLDEN_PROJECT_MODEL = """\
  <build/>
 </model>
 """
-GOLDEN_MODEL_SETTINGS = (
-    '<?xml version="1.0" encoding="UTF-8"?>\n<config><object id="101"><part id="1">'
-    '<metadata key="source_offset_x" value="-33"/><metadata key="source_offset_y" value="5.575"/>'
-    '<metadata key="source_offset_z" value="30"/></part></object></config>'
-)
 GOLDEN_PLAIN_MODEL = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">
@@ -270,9 +265,13 @@ def test_swap_output_is_byte_identical_to_the_regex_splicer(tmp: LocalPath) -> N
     project = tmp / "proj.3mf"
     old = box((-38, -18.675, -28), (38, 18.675, 28))
     creality_project(project, [(old, IDENTITY_AT.format(x=130, y=130, z=28))], source_offset=(-33, 5.575, 28))
+    settings = zip_entries(project)["Metadata/model_settings.config"].decode()
     swap_mesh(project, box((-71, -13.1, 0), (5, 24.25, 60)))
     assert zip_entries(project)["3D/Objects/object_1.model"].decode() == GOLDEN_PROJECT_MODEL
-    assert zip_entries(project)["Metadata/model_settings.config"].decode() == GOLDEN_MODEL_SETTINGS
+    # only the part's source_offset_z moves (the new mesh's centre)
+    assert zip_entries(project)["Metadata/model_settings.config"].decode() == settings.replace(
+        'key="source_offset_z" value="28"', 'key="source_offset_z" value="30"'
+    )
 
     plain = tmp / "plain.3mf"
     plain_3mf(plain, box((-1, 0, 0), (1, 4, 6)))

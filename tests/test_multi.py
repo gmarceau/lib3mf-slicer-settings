@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 
 import pytest
 from plumbum.path.local import LocalPath
 
 from lib3mf_slicer_settings.common import ThreeMFError
-from lib3mf_slicer_settings.mesh import Mesh, Vec
+from lib3mf_slicer_settings.mesh import Mesh, Seam, Vec
 from lib3mf_slicer_settings.project import read_mesh, read_meshes, read_meshes_and_names, read_project_objects
+from lib3mf_slicer_settings.scrub import private_paths
 from lib3mf_slicer_settings.swap import Copied, Swapped, swap_mesh
 from lib3mf_slicer_settings.testing import (
     MODEL_HEAD,
@@ -28,11 +30,12 @@ from lib3mf_slicer_settings.testing import (
     plain_3mf_text,
     puff_kit_project,
     settings_json,
+    shared_child_project,
     two_part_project,
     write_zip,
 )
 
-from .conftest import IDENTITY_AT, put_3mfs, swap_meshes, zip_entries
+from .conftest import IDENTITY_AT, ROT_X_90, put_3mfs, swap_meshes, zip_entries
 
 
 def close(a: Vec, b: Vec, tol: float = 1e-6) -> bool:
@@ -516,19 +519,28 @@ def test_swap_meshes_adds_or_removes_only_in_the_slicer_layout(tmp: LocalPath) -
     assert swap_meshes(project, [B, A]).added == 0
 
 
-def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> None:
-    """Copies Creality-style (two parents, each with a build item, sharing one model file) go
-    with their mesh: both parents, items, settings blocks and plate instances, and the file."""
-    project = tmp / "copies.3mf"
+def creality_copies_project(project: LocalPath) -> None:
+    """THREE with its last object made a copy of the second, as Creality saves copies: parents 102
+    ("beta") and 103 ("gamma") both place object_2.model, so the project has two mesh objects:
+    alpha, and beta with two copies (named after its first one), both at the same height."""
     named_project(project, THREE)
     entries: dict[str, str | bytes] = {**zip_entries(project)}
     root = zip_entries(project)["3D/3dmodel.model"].decode()
     root = root.replace("object_3.model", "object_2.model").replace('objectid="3"', 'objectid="2"')
-    entries["3D/3dmodel.model"] = root
+    entries["3D/3dmodel.model"] = root.replace("200 100 3", "200 100 4")  # at beta's height: copies agree
+    settings = zip_entries(project)["Metadata/model_settings.config"].decode()
+    entries["Metadata/model_settings.config"] = settings.replace("200 100 3", "200 100 4").replace('<part id="3"', '<part id="2"')
     del entries["3D/Objects/object_3.model"]
     rels = zip_entries(project)["3D/_rels/3dmodel.model.rels"].decode()
     entries["3D/_rels/3dmodel.model.rels"] = re.sub(r" <Relationship[^>]*object_3\.model[^>]*/>\n", "", rels)
     write_zip(project, entries)
+
+
+def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> None:
+    """Copies Creality-style (two parents, each with a build item, sharing one model file) go
+    with their mesh: both parents, items, settings blocks and plate instances, and the file."""
+    project = tmp / "copies.3mf"
+    creality_copies_project(project)
     assert [(o.file, o.parent) for o in read_project_objects(project)] == [
         ("3D/Objects/object_1.model", "101"), ("3D/Objects/object_2.model", "102"), ("3D/Objects/object_2.model", "103")
     ]
@@ -545,6 +557,74 @@ def test_swap_meshes_removes_creality_copies_with_their_mesh(tmp: LocalPath) -> 
     assert re.findall(r'<object id="(\d+)">', settings) == ["101"]
     assert re.findall(r'key="object_id" value="(\d+)"', settings) == ["101"]
     assert [o.parent for o in read_project_objects(project)] == ["101"]
+
+
+# ---------------------------------------------------------------- swap_meshes, matching names to objects
+
+S1, S2 = box((0, 0, 0), (1, 1, 1)), box((0, 0, 0), (2, 2, 2))
+
+
+def _kept(path: LocalPath) -> list[tuple[str | None, str | None, float]]:
+    """(parent, name, mesh width) of each mesh object of the 3MF at `path`, in build order."""
+    return [(o.parent, o.name, o.mesh.size()[0]) for o in read_project_objects(path)]
+
+
+@pytest.mark.parametrize(
+    "names, expected",
+    [
+        pytest.param(["beta", "zzz"], [("101", "zzz", 2), ("102", "beta", 1)], id="a-name-keeps-the-middle-object"),
+        pytest.param(["gamma", "alpha"], [("101", "alpha", 2), ("103", "gamma", 1)], id="the-middle-object-goes"),
+        pytest.param([None, "beta"], [("101", "alpha", 1), ("102", "beta", 2)], id="none-takes-what-is-left"),
+        pytest.param(["gamma", None], [("101", "alpha", 2), ("103", "gamma", 1)], id="a-name-keeps-the-last-object"),
+        pytest.param([None, None], [("101", "alpha", 1), ("102", "beta", 2)], id="no-names-by-position"),
+    ],
+)
+def test_swap_meshes_three_to_two_keeps_the_objects_the_names_pick(
+    tmp: LocalPath, names: list[str | None], expected: list[tuple[str, str, float]]
+) -> None:
+    """A mesh named like an object takes it; the others take the remaining objects in order; the
+    objects nobody takes are removed, whichever they are."""
+    project = tmp / "three.3mf"
+    named_project(project, THREE)
+
+    report = swap_meshes(project, [S1, S2], names=names)
+
+    assert _kept(project) == expected
+    assert report.removed == 1 and [r.name for r in report.objects] == [name for _, name, _ in expected]
+
+
+def test_swap_meshes_one_to_two_adds_the_mesh_no_name_takes_to_the_object(tmp: LocalPath) -> None:
+    """The second mesh is named like the project's only object, so it takes it and the first one
+    is added: the report lists the swapped object, then the added one."""
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+
+    report = swap_meshes(project, [S1, S2], names=["new", "alpha"])
+
+    assert [(r.name, r.added, r.new_size) for r in report.objects] == [("alpha", False, (2, 2, 2)), ("new", True, (1, 1, 1))]
+    assert [(name, width) for _, name, width in _kept(project)] == [("alpha", 2), ("new", 1)]
+
+
+@pytest.mark.parametrize(
+    "names, expected",
+    [
+        pytest.param(["beta", "alpha"], [("101", 2), ("102", 1), ("103", 1)], id="the-first-copys-name-takes-both-copies"),
+        pytest.param([None, "beta"], [("101", 1), ("102", 2), ("103", 2)], id="none-and-a-name"),
+        pytest.param(["gamma", None], [("101", 1), ("102", 2), ("103", 2)], id="a-later-copys-name-matches-nothing"),
+    ],
+)
+def test_swap_meshes_names_match_an_object_with_copies_by_its_first_copy(
+    tmp: LocalPath, names: list[str | None], expected: list[tuple[str, float]]
+) -> None:
+    """An object with two copies (parents 102 and 103) is named after its first copy, 'beta':
+    a mesh named so takes the object, both copies; 'gamma', the second copy's name, matches none."""
+    project = tmp / "copies.3mf"
+    creality_copies_project(project)
+
+    report = swap_meshes(project, [S1, S2], names=names)
+
+    assert [(parent, width) for parent, _, width in _kept(project)] == expected
+    assert [r.copies for r in report.objects] == [1, 2] or [r.copies for r in report.objects] == [2, 1]
 
 
 # ---------------------------------------------------------------- swap_meshes, adding objects
@@ -732,6 +812,114 @@ def test_swap_meshes_adds_one_part_of_a_two_part_parent(tmp: LocalPath) -> None:
     ]
 
 
+TEMPLATES: dict[str, Callable[[LocalPath, Mesh, list[str]], None]] = {
+    "named_project": lambda path, mesh, placements: named_project(path, [(mesh, placements[0], "alpha")]),
+    "multi_item_project": multi_item_project,
+    "shared_child_project": shared_child_project,
+    "copies_project": copies_project,
+}
+"""Builders of a template with one mesh object: named_project places it once, the others twice."""
+KNOWN_TO_FAIL = {
+    "shared_child_project": "the added parent keeps every component of the template's mesh: two copies of the new "
+    "mesh in one spot (bead l3s-dbc)",
+}
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(b, id=name, marks=[pytest.mark.xfail(strict=True, reason=KNOWN_TO_FAIL[name])] if name in KNOWN_TO_FAIL else [])
+        for name, b in TEMPLATES.items()
+    ],
+)
+@pytest.mark.parametrize("rotation, lowest", [(IDENTITY_AT, 6), (ROT_X_90, 7)], ids=["upright", "turned-about-x"])
+def test_swap_meshes_adds_objects_turned_and_set_like_the_template(
+    tmp: LocalPath, build: Callable[[LocalPath, Mesh, list[str]], None], rotation: str, lowest: float
+) -> None:
+    """Each added object is cloned from the template's last copy: turned like it, standing at its
+    lowest Z (not at the bed), in a row right of every object, with ids of its own."""
+    project = tmp / "template.3mf"
+    build(project, B, [rotation.format(x=60, y=100, z=10), rotation.format(x=120, y=100, z=10)])
+    template = read_project_objects(project)[-1]
+    n = len(read_project_objects(project))
+    wide, small = box((0, 0, 0), (10, 20, 30)), box((5, 5, 5), (7, 9, 11))
+
+    report = swap_meshes(project, [B, wide, small])
+
+    after = read_project_objects(project)
+    assert (report.added, [r.copies for r in report.objects]) == (2, [n, 1, 1])
+    assert [m.size() for m in read_meshes(project)] == [B.size(), wide.size(), small.size()]
+    assert all(o.world.linear() == template.world.linear() for o in after[n:])
+    boxes = _world_boxes(project)
+    assert [lo[2] for lo, _ in boxes] == pytest.approx([lowest] * (n + 2))
+    assert _in_a_row(boxes[n - 1 :])
+    entries = zip_entries(project)
+    ids = [i for name, data in entries.items() if name.endswith(".model") for i in re.findall(rb'<object id="(\d+)"', data)]
+    assert len(ids) == len(set(ids))
+
+
+def test_swap_meshes_added_meshes_keep_their_colours_and_seams(tmp: LocalPath) -> None:
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+    seams: list[int] = [Seam.ENFORCE, *[Seam.NONE] * 10, Seam.BLOCK]
+    painted = Mesh(C.vertices, C.triangles, [1] * 6 + [2] * 6, seams)
+
+    swap_meshes(project, [A, painted])
+
+    assert read_meshes(project)[1] == painted
+    assert read_meshes(project)[0].colors is None
+
+
+def test_swap_meshes_reports_the_paint_it_drops_object_by_object(tmp: LocalPath) -> None:
+    """Of two painted objects, one has its paint attributes removed beforehand: only the other
+    reports dropped paint. Nothing is painted after the swap."""
+    project = tmp / "painted.3mf"
+    named_project(project, TWO, paint=True)
+    entries = zip_entries(project)
+    write_zip(project, {**entries, "3D/Objects/object_2.model": entries["3D/Objects/object_2.model"].replace(b' paint_supports="4"', b"")})
+    assert [o.painted for o in read_project_objects(project)] == [True, False]
+
+    report = swap_meshes(project, [A, B])
+
+    assert [r.dropped_paint for r in report.objects] == [True, False]
+    assert [o.painted for o in read_project_objects(project)] == [False, False]
+
+
+def test_swap_meshes_does_not_paint_an_object_cloned_from_a_painted_template(tmp: LocalPath) -> None:
+    """The added objects hold their own meshes, not the template's paint: no report of dropped
+    paint for them, no paint attribute in their model files."""
+    project = tmp / "painted.3mf"
+    named_project(project, TWO[:1], paint=True)
+
+    report = swap_meshes(project, [A, B, C])
+
+    assert [(r.added, r.dropped_paint) for r in report.objects] == [(False, True), (True, False), (True, False)]
+    assert [o.painted for o in read_project_objects(project)] == [False] * 3
+    assert b"paint_supports" not in b"".join(zip_entries(project).values())
+
+
+def test_swap_meshes_scrubs_unless_told_not_to(tmp: LocalPath) -> None:
+    """Two painted objects with a path to their source file, and settings of their own: a swap
+    adding a third cuts every path to its file name (the added object's clone too), or with
+    scrub=False leaves them all; the print settings are kept either way."""
+    source = "/home/alice/models/part.stl"
+    settings = settings_json({**creality_settings(), "wall_loops": "7"})
+    cut, kept = tmp / "cut.3mf", tmp / "kept.3mf"
+    for project in (cut, kept):
+        named_project(project, TWO, paint=True, source_file=source, settings=settings)
+        assert [p.path for p in private_paths(project)] == [source]
+
+    swap_meshes(cut, [A, B, C])
+    swap_meshes(kept, [A, B, C], scrub=False)
+
+    assert private_paths(cut) == []
+    assert zip_entries(cut)["Metadata/model_settings.config"].decode().count('value="part.stl"') == 3
+    assert [p.path for p in private_paths(kept)] == [source]
+    assert zip_entries(kept)["Metadata/model_settings.config"].decode().count(source) == 3
+    for project in (cut, kept):
+        assert zip_entries(project)["Metadata/project_settings.config"].decode() == settings
+
+
 # ---------------------------------------------------------------- swap_meshes, placing added objects
 
 
@@ -845,6 +1033,49 @@ def test_swap_meshes_random_layout_stays_on_the_bed(
     (x0, y0), (x1, y1) = bed
     for lo, hi in _world_boxes(project)[1:]:
         assert x0 <= lo[0] and hi[0] <= x1 and y0 <= lo[1] and hi[1] <= y1
+
+
+def test_swap_meshes_row_keeps_the_given_gap(tmp: LocalPath) -> None:
+    project = tmp / "one.3mf"
+    named_project(project, TWO[:1])
+
+    swap_meshes(project, [A, B, C], gap=12)
+
+    boxes = _world_boxes(project)
+    assert _in_a_row(boxes, gap=12) and math.isclose(boxes[1][0][0], boxes[0][1][0] + 12)
+
+
+def test_swap_meshes_random_layout_works_around_the_objects_at_places(tmp: LocalPath) -> None:
+    """With `at` and layout="random" together, on a small bed: the object `at` places stands where
+    it is told, and the six random ones keep clear of it, of the template and of each other."""
+    project = tmp / "one.3mf"
+    named_project(project, [(A, IDENTITY_AT.format(x=10, y=10, z=1), "alpha")])
+    _with_bed(project, ["0x0", "100x0", "100x100", "0x100"])
+    big, mini = box((0, 0, 0), (30, 30, 10)), box((0, 0, 0), (10, 10, 10))
+
+    swap_meshes(project, [A, big, *[mini] * 6], at=[None, (50, 50), *[None] * 6], layout="random", seed=4)
+
+    boxes = _world_boxes(project)
+    assert _centre(boxes[1]) == pytest.approx((50, 50))
+    for i in range(2, 8):
+        assert 0 <= boxes[i][0][0] and boxes[i][1][0] <= 100 and 0 <= boxes[i][0][1] and boxes[i][1][1] <= 100
+        assert all(_apart(boxes[i], boxes[j], 5) for j in range(8) if j != i)
+
+
+def test_swap_meshes_random_layout_without_a_seed_still_lands_on_the_bed_apart(tmp: LocalPath) -> None:
+    """seed=None draws different spots each time; each time the objects are on the bed and apart."""
+
+    def spots() -> list[tuple[Vec, Vec]]:
+        project = tmp / "one.3mf"
+        named_project(project, TWO[:1])
+        swap_meshes(project, [A, B, C, B], layout="random")
+        return _world_boxes(project)
+
+    first, second = spots(), spots()
+    assert first != second
+    for boxes in (first, second):
+        assert all(0 <= lo[0] and hi[0] <= 256 and 0 <= lo[1] and hi[1] <= 256 for lo, hi in boxes[1:])
+        assert all(_apart(a, b, 5) for i, a in enumerate(boxes) for b in boxes[i + 1 :])
 
 
 # ---------------------------------------------------------------- put_3mfs
