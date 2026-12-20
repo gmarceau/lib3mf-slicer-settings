@@ -72,9 +72,9 @@ def test_read_binary_stl_with_trailing_padding(tmp: LocalPath, header: bytes) ->
     data[:80] = header
     (tmp / "exact.stl").write(bytes(data), mode="wb")
     (tmp / "padded.stl").write(bytes(data) + b"\0" * 7, mode="wb")
-    assert len(read_mesh(tmp / "exact.stl").triangles) == 12  # exact length: binary even if it says "solid"
-    if not header.startswith(b"solid"):
-        assert read_mesh(tmp / "padded.stl").size() == (1, 2, 3)
+    # Binary whenever the declared count fits the file: exact length or padding, "solid" header or not.
+    assert len(read_mesh(tmp / "exact.stl").triangles) == 12
+    assert read_mesh(tmp / "padded.stl").size() == (1, 2, 3)
 
 
 def test_read_stl_without_triangles_is_an_error(tmp: LocalPath) -> None:

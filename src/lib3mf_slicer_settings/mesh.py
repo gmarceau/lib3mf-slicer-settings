@@ -121,8 +121,8 @@ def _scale(a: Vec, k: float) -> Vec:
 
 def read_stl(path: StrPath) -> Mesh:
     """Reads a binary or ASCII STL, deduplicating the vertices its triangles share. A file is read
-    as binary when its length is exactly 84 + 50 triangles as declared at byte 80, or bigger only
-    by trailing padding, unless it starts like an ASCII one ("solid")."""
+    as binary when it is big enough for the triangle count declared at byte 80 (84 bytes of header
+    plus 50 per triangle, trailing padding allowed), ASCII otherwise."""
     data = as_path(path).read_bytes()
     index: dict[Vec, int] = {}
     vertices: list[Vec] = []
@@ -136,8 +136,8 @@ def read_stl(path: StrPath) -> Mesh:
 
     count = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else -1
     size = 84 + 50 * count
-    # Binary: the exact size, or bigger (trailing padding) unless it starts like an ASCII file.
-    if count >= 0 and (len(data) == size or (len(data) > size and not data.startswith(b"solid"))):
+    # Binary: big enough for the declared triangles (trailing padding allowed); ASCII otherwise.
+    if count >= 0 and len(data) >= size:
         for i in range(count):
             f = struct.unpack_from("<12f", data, 84 + 50 * i)  # normal, then 3 vertices
             a: Vec = (f[3], f[4], f[5])
