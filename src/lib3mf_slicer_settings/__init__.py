@@ -1,30 +1,14 @@
 """Edit slicer 3MF projects (Creality Print, OrcaSlicer, Bambu Studio) without losing
 their print settings, plate layout or thumbnails."""
 
+from ._layout import XY, Layout
 from .common import StrPath, ThreeMFError
+from .mesh import SEAM_BLOCK, SEAM_ENFORCE, Mesh, Tri, Vec, paint_color_code
+from .project import MeshObject, is_slicer_project, read_mesh, read_meshes, read_project_objects
+from .scrub import private_paths, scrub_paths
 from .section import Section
 from .settings import Change, SettingsReport, SettingValue, Stored, apply_print_settings, read_print_settings
-from .threemf import (
-    SEAM_BLOCK,
-    SEAM_ENFORCE,
-    XY,
-    Layout,
-    Mesh,
-    MeshObject,
-    MultiSwapReport,
-    SwapReport,
-    is_slicer_project,
-    paint_color_code,
-    private_paths,
-    put_3mf,
-    put_3mfs,
-    read_mesh,
-    read_meshes,
-    read_project_objects,
-    scrub_paths,
-    swap_mesh,
-    swap_meshes,
-)
+from .swap import MultiSwapReport, SwapReport, put_3mf, put_3mfs, swap_mesh, swap_meshes
 
 __all__ = [
     "SEAM_BLOCK",
@@ -42,6 +26,8 @@ __all__ = [
     "StrPath",
     "SwapReport",
     "ThreeMFError",
+    "Tri",
+    "Vec",
     "apply_print_settings",
     "is_slicer_project",
     "paint_color_code",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import zipfile
 
 import pytest
@@ -7,11 +8,32 @@ from plumbum import local
 from plumbum.path.local import LocalPath
 
 import lib3mf_slicer_settings.sections as sections
+from lib3mf_slicer_settings.mesh import Vec
+from lib3mf_slicer_settings.testing import box, creality_project, write_zip
 
 REAL_ROOT = local.path(__file__).dirname.dirname
 
 IDENTITY_AT = "1 0 0 0 1 0 0 0 1 {x} {y} {z}"
 """A 3MF `transform` attribute template: the identity rotation, translated by {x} {y} {z}."""
+ROT_X_90 = "1 0 0 0 0 1 0 -1 0 {x} {y} {z}"  # y -> z, z -> -y
+
+
+def close(a: Vec, b: Vec, tol: float = 1e-6) -> bool:
+    return all(math.isclose(x, y, abs_tol=tol) for x, y in zip(a, b))
+
+
+def replace_entry(path: LocalPath, name: str, data: str | bytes) -> None:
+    """The 3MF `path` rewritten with entry `name`'s content replaced (a str as UTF-8)."""
+    content = data.encode("utf-8") if isinstance(data, str) else data
+    write_zip(path, {**zip_entries(path), name: content})
+
+
+def undecodable_settings_project(tmp: LocalPath) -> LocalPath:
+    """A one-object Creality project whose model_settings.config is not UTF-8."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    replace_entry(project, "Metadata/model_settings.config", b'<config>\xff</config>')
+    return project
 
 
 def zip_entries(path: LocalPath) -> dict[str, bytes]:

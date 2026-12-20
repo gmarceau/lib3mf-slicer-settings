@@ -6,9 +6,11 @@ from __future__ import annotations
 import struct
 import zipfile
 from collections.abc import Iterable
+
+from ._xmledit import CORE_NS
 from .common import StrPath, as_path
+from .mesh import Mesh, Tri, Vec
 from .settings import Stored, dump_project_settings
-from .threemf import CORE_NS, Mesh, Tri, Vec
 
 MODEL_HEAD = (
     '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" '

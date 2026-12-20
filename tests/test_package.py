@@ -20,8 +20,8 @@ from lib3mf_slicer_settings import (
     read_project_objects,
     swap_meshes,
 )
+from lib3mf_slicer_settings.mesh import Affine
 from lib3mf_slicer_settings.testing import box, creality_project
-from lib3mf_slicer_settings.threemf import Affine
 
 from .conftest import IDENTITY_AT
 
