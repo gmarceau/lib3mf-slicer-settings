@@ -26,9 +26,12 @@ from .common import StrPath, text_patches
 # {(a)/2*(b)/3} — and escaped HTML in descriptions (&lt;/a&gt;): their first "folder" stops at a
 # character no folder name has. A run then goes to the next quote, angle bracket, newline, or
 # comma or semicolon followed by a space (prose list punctuation; a comma inside a path has no
-# space after it). is_absolute() decides which of them are paths.
+# space after it). A file URL (file:///Users/x, file://C:/x, file:///C:/x) is one candidate: its
+# `file:` and slashes come first, outside group `path`, which holds the path itself.
+# is_absolute() decides which of them are paths.
 PATH_CANDIDATE_RE = re.compile(
-    r'(?<![\w.:/\\~<])(?:[A-Za-z]:[/\\]|[/\\]{1,2}[\w.@~$-]+[/\\])(?:[^,;"<>\r\n]|[,;](?![ \t]))*'
+    r'(?<![\w.:/\\~<])(?i:file:/{0,3})?'
+    r'(?P<path>(?:[A-Za-z]:[/\\]|[/\\]{1,2}[\w.@~$-]+[/\\])(?:[^,;"<>\r\n]|[,;](?![ \t]))*)'
 )
 # A JSON string literal, escapes included. Scanned from the start of a valid JSON text, every
 # match is one whole string: outside strings, JSON has no quote character.
@@ -41,16 +44,16 @@ def _bare_name(path: str) -> str:
 
 
 def _path_matches(text: str, parts: frozenset[str]) -> list[re.Match[str]]:
-    """The runs of `text` that hold an absolute path, as its PATH_CANDIDATE_RE matches that
-    plumbum's LocalPath(...).is_absolute() accepts. Not accepted: the 3MF's own part names
-    (`parts`: a `Target` or `p:path` value like /3D/3dmodel.model starts like an absolute path
-    but names an entry of the zip, not a file). LocalPath, not as_path: as_path goes through
-    local.path(), which joins a relative path onto the current directory — every run would come
-    out absolute."""
+    """The runs of `text` that hold an absolute path (a file URL included), as its
+    PATH_CANDIDATE_RE matches whose `path` plumbum's LocalPath(...).is_absolute() accepts. Not
+    accepted: the 3MF's own part names (`parts`: a `Target` or `p:path` value like
+    /3D/3dmodel.model starts like an absolute path but names an entry of the zip, not a file).
+    LocalPath, not as_path: as_path goes through local.path(), which joins a relative path onto
+    the current directory — every run would come out absolute."""
     return [
         m
         for m in PATH_CANDIDATE_RE.finditer(text)
-        if m.group()[1:] not in parts and LocalPath(m.group()).is_absolute()
+        if m["path"][1:] not in parts and LocalPath(m["path"]).is_absolute()
     ]
 
 

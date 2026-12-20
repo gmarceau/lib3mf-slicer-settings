@@ -123,6 +123,71 @@ def test_scrub_paths_cuts_absolute_paths_outside_the_home_folders(tmp: LocalPath
     assert 'key="source_file" value="part.3mf"' in zip_entries(project)["Metadata/model_settings.config"].decode()
 
 
+FILE_URLS = [
+    "file:///Users/someone/Private Folder/part.3mf",
+    "file://C:/Users/someone/part.3mf",
+    "file:///C:/Users/someone/part.3mf",
+    "file://localhost/Users/someone/part.3mf",
+    "FILE:///home/someone/part.3mf",
+]
+
+
+@pytest.mark.parametrize("url", FILE_URLS)
+def test_scrub_paths_cuts_file_urls_to_the_file_name(tmp: LocalPath, url: str) -> None:
+    """A path inside a file:// URL is one: both sides see the whole URL, and the scrub cuts it,
+    scheme and all, to the bare name."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], source_file=url)
+    before = zip_entries(project)
+    assert private_paths(project) == [f"Metadata/model_settings.config: {url}"]
+
+    assert scrub_paths(project) == 1
+
+    after = zip_entries(project)
+    assert private_paths(project) == []
+    assert all(after[n] == before[n] for n in before if n != "Metadata/model_settings.config")
+    assert 'key="source_file" value="part.3mf"' in after["Metadata/model_settings.config"].decode()
+
+
+def test_scrub_paths_cuts_file_urls_next_to_plain_paths(tmp: LocalPath) -> None:
+    """In a text entry a file URL and a plain path on the next line are both found, and the text
+    around them is kept. In a JSON string value, too."""
+    project = tmp / "proj.3mf"
+    creality_project(
+        project,
+        [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))],
+        settings=json.dumps({"printer_notes": "from file:///Users/gm/secret/a.stl\nthen /Users/gm/secret/b.stl"}),
+    )
+    replace_entry(project, "Metadata/notes.txt", "source: file:///Users/gm/secret/a.stl\n/Users/gm/secret/b.stl\nfile://C:/x.stl\n")
+
+    assert private_paths(project) == [
+        "Metadata/project_settings.config: /Users/gm/secret/b.stl",
+        "Metadata/project_settings.config: file:///Users/gm/secret/a.stl",
+        "Metadata/notes.txt: /Users/gm/secret/b.stl",
+        "Metadata/notes.txt: file:///Users/gm/secret/a.stl",
+        "Metadata/notes.txt: file://C:/x.stl",
+    ]
+
+    assert scrub_paths(project) == 5
+
+    assert private_paths(project) == []
+    after = zip_entries(project)
+    assert after["Metadata/notes.txt"].decode() == "source: a.stl\nb.stl\nx.stl\n"
+    assert json.loads(after["Metadata/project_settings.config"])["printer_notes"] == "from a.stl\nthen b.stl"
+
+
+def test_scrub_paths_leaves_names_that_only_end_in_file_alone(tmp: LocalPath) -> None:
+    """The scheme counts only as a word of its own: 'profile:' is not 'file:', and a relative
+    file URL (file:x.stl) holds no absolute path."""
+    project = tmp / "proj.3mf"
+    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    replace_entry(project, "Metadata/notes.txt", "profile:/x/a.stl profile://x/a.stl file:x/a.stl file:\n")
+    before = zip_entries(project)
+    assert private_paths(project) == []
+    assert scrub_paths(project) == 0
+    assert zip_entries(project) == before
+
+
 def test_scrub_paths_leaves_the_3mfs_own_part_names_alone(tmp: LocalPath) -> None:
     """A part name (a `Target` or `p:path` value, like /3D/3dmodel.model) starts like an absolute
     path but names an entry of the zip, not a file: neither side of the private-path check treats
