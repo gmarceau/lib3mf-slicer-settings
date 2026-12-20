@@ -113,6 +113,15 @@ def test_swap_of_agreeing_components(tmp: LocalPath) -> None:
     assert zip_entries(shared)["3D/Objects/object_1.model"] == zip_entries(single)["3D/Objects/object_1.model"]
 
 
+def test_swap_of_copies_whose_heights_differ_by_rounding(tmp: LocalPath) -> None:
+    """Copies 1e-7 apart in Z (transforms keep 9 significant digits) count as one placement."""
+    project = tmp / "copies.3mf"
+    copies_project(
+        project, box((-1, -1, -1), (1, 1, 1)), [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=1.0000001)]
+    )
+    assert swap_mesh(project, box((0, 0, 0), (3, 3, 3))).objects == 2
+
+
 def test_swap_rejects_copies_at_different_heights(tmp: LocalPath) -> None:
     project = tmp / "stacked.3mf"
     multi_item_project(

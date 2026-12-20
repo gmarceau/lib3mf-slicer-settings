@@ -65,7 +65,9 @@ from .project import (
 )
 from .scrub import _scrubbed_entries
 
-PLACEMENT_TOLERANCE = 1e-9  # how close two placements of one object must be to count as the same, beyond an XY shift
+PLACEMENT_TOLERANCE = 1e-6
+"""How close two placements of one object must be, beyond an XY shift, to count as the same:
+looser than the 9 significant digits transforms are written with."""
 
 
 # ---------------------------------------------------------------- mesh swap
