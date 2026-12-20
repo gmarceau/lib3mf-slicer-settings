@@ -15,11 +15,6 @@ from plumbum import local
 
 from .common import StrPath, ThreeMFError, as_path
 
-PROJECT_SETTINGS = "Metadata/project_settings.config"
-MODEL_SETTINGS = "Metadata/model_settings.config"
-DEFAULT_ROOT_MODEL = "3D/3dmodel.model"
-
-
 @dataclass(frozen=True)
 class Package:
     """The entries of a zip, in order, with their bytes."""
@@ -29,13 +24,8 @@ class Package:
     comment: bytes = b""
 
     def text(self, name: str) -> str | None:
-        """Entry `name` decoded as UTF-8, or None if there is no such entry."""
-        data = self.contents.get(name)
-        return None if data is None else data.decode("utf-8")
-
-    def strict_text(self, name: str) -> str | None:
-        """Entry `name` decoded as UTF-8, or None if there is no such entry — a ThreeMFError when
-        the entry is not valid UTF-8 (`text` would raise the bare UnicodeDecodeError)."""
+        """Entry `name` decoded as UTF-8, or None if there is no such entry. ThreeMFError when it
+        is not valid UTF-8."""
         data = self.contents.get(name)
         if data is None:
             return None

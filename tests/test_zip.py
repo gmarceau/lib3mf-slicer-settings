@@ -26,6 +26,13 @@ def test_read_package(tmp: LocalPath) -> None:
     assert package.text("a.txt") == "a" and package.text("missing") is None
 
 
+def test_package_text_of_an_entry_not_utf8_is_a_threemf_error(tmp: LocalPath) -> None:
+    package = _plain_zip(tmp / "p.3mf")
+    bad = Package(package.infos, {**package.contents, "a.txt": b"\xff"})
+    with pytest.raises(ThreeMFError, match=r"^a\.txt is not valid UTF-8"):
+        bad.text("a.txt")
+
+
 @pytest.mark.parametrize("data", [b"not a zip at all", b""])
 def test_read_package_of_a_non_zip_is_a_threemf_error(tmp: LocalPath, data: bytes) -> None:
     path = tmp / "junk.3mf"

@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
 from ._xmledit import PROD_NS, RELS_NS, _entry, _parse_spans, _Parsed, _q, _Span, _xml
-from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, PROJECT_SETTINGS, Package, read_package
-from .common import StrPath, ThreeMFError, as_path
+from ._zip import Package, read_package
+from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, PROJECT_SETTINGS, StrPath, ThreeMFError, as_path
 from .mesh import (
     _FILAMENT_OF_CODE,
     _SEAM_OF_CODE,
@@ -28,10 +28,6 @@ from .mesh import (
     Vec,
     read_stl,
 )
-
-MODEL_RELS = "3D/_rels/3dmodel.model.rels"
-"""The rels of the root model: one Relationship per model file its components reference."""
-
 
 _MODEL_TAGS = (_q("mesh"), _q("object"), _q("item"), _q("component"))
 """The elements of a model file whose spans reading and swapping need."""
@@ -524,7 +520,7 @@ def _settings_spans(package: Package) -> _Parsed | None:
     """model_settings.config parsed with the spans of its <object>, <part>, <metadata>,
     <model_instance> and <assemble_item> elements (`_parse_spans`); None when the package has
     none. ThreeMFError when it is not UTF-8 or not XML."""
-    if package.strict_text(MODEL_SETTINGS) is None:
+    if package.text(MODEL_SETTINGS) is None:
         return None
     return _parse_spans(
         package.contents[MODEL_SETTINGS], MODEL_SETTINGS, ("object", "part", "metadata", "model_instance", "assemble_item")

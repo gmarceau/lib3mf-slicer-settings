@@ -48,11 +48,10 @@ from ._xmledit import (
     _whole,
     _XmlEdit,
 )
-from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, Package, read_package, write_package
-from .common import StrPath, ThreeMFError, as_path, format_number
+from ._zip import Package, read_package, write_package
+from .common import DEFAULT_ROOT_MODEL, MODEL_RELS, MODEL_SETTINGS, StrPath, ThreeMFError, as_path, format_number
 from .mesh import PAINT_COLOR_ATTR, PAINT_SEAM_ATTR, Affine, Mesh, Vec, _add, _state_code, _sub, paint_color_code
 from .project import (
-    MODEL_RELS,
     _group_units,
     _metadata,
     _one_mesh_object,

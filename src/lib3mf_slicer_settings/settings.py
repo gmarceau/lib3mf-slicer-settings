@@ -18,8 +18,8 @@ from typing import TypeGuard
 
 import pydash as py_
 
-from ._zip import PROJECT_SETTINGS, Package, read_package, write_package
-from .common import StrPath, ThreeMFError, format_number, text_patches
+from ._zip import Package, read_package, write_package
+from .common import PROJECT_SETTINGS, StrPath, ThreeMFError, format_number, text_patches
 from .section import Section
 from .sections import section_of
 
@@ -129,11 +129,14 @@ def _parse(package: Package, project: StrPath) -> ParsedSettings:
     parsed and validated to Stored."""
     try:
         text = package.text(PROJECT_SETTINGS)
-        parsed: object = json.loads(text) if text is not None else None
-    except ValueError as e:  # UnicodeDecodeError, JSONDecodeError
-        raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not valid UTF-8 JSON ({e})") from e
+    except ThreeMFError as e:
+        raise ThreeMFError(f"{project}: {e}") from e
     if text is None:
         raise ThreeMFError(f"{project}: no {PROJECT_SETTINGS} (not a Creality/Orca/Bambu project)")
+    try:
+        parsed: object = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not valid JSON ({e})") from e
     if not isinstance(parsed, dict):
         raise ThreeMFError(f"{project}: {PROJECT_SETTINGS} is not a JSON object")
     return ParsedSettings(text, _validate(parsed, project))

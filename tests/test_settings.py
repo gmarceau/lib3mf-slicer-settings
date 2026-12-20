@@ -409,8 +409,8 @@ def test_read_print_settings(tmp: LocalPath) -> None:
 @pytest.mark.parametrize(
     ("settings", "message"),
     [
-        ('{"wall_loops": ', "not valid UTF-8 JSON"),
-        (b'{"name": "\xff"}', "not valid UTF-8 JSON"),
+        ('{"wall_loops": ', "not valid JSON"),
+        (b'{"name": "\xff"}', "not valid UTF-8"),
         ('["wall_loops"]', "not a JSON object"),
     ],
 )

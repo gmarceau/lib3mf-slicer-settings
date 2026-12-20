@@ -1,4 +1,5 @@
-"""Basics shared by every module: the error, path type, number format and text splicing."""
+"""Basics shared by every module: the error, path type, 3MF entry names, number format and text
+splicing."""
 
 from __future__ import annotations
 
@@ -10,6 +11,16 @@ from plumbum.path.local import LocalPath
 
 StrPath = str | os.PathLike[str]
 """A path argument: plumbum LocalPath, pathlib.Path or str."""
+
+
+PROJECT_SETTINGS = "Metadata/project_settings.config"
+"""A slicer project's print settings (JSON)."""
+MODEL_SETTINGS = "Metadata/model_settings.config"
+"""A slicer project's per-object settings and names (XML)."""
+DEFAULT_ROOT_MODEL = "3D/3dmodel.model"
+"""The root model file."""
+MODEL_RELS = "3D/_rels/3dmodel.model.rels"
+"""The rels of the root model: one Relationship per model file its components reference."""
 
 
 class ThreeMFError(Exception):

@@ -7,7 +7,8 @@ import random
 from collections.abc import Iterable, Sequence
 from typing import Literal, NamedTuple
 
-from ._zip import PROJECT_SETTINGS, Package
+from ._zip import Package
+from .common import PROJECT_SETTINGS
 from .mesh import Affine, Vec, _sub
 
 Layout = Literal["row", "random"]
