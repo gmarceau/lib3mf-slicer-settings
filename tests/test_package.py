@@ -5,7 +5,6 @@ implicit re-exports), not reachable only through their private-feeling modules."
 
 from __future__ import annotations
 
-import inspect
 import zipfile
 
 from plumbum.path.local import LocalPath
@@ -15,16 +14,11 @@ from lib3mf_slicer_settings import (
     MultiSwapReport,
     Section,
     SwapReport,
-    put_3mfs,
-    read_meshes,
     read_project_objects,
-    swap_meshes,
 )
 from lib3mf_slicer_settings._xmledit import _Span
 from lib3mf_slicer_settings.mesh import Affine
-from lib3mf_slicer_settings.testing import box, creality_project
-
-from .conftest import IDENTITY_AT
+from lib3mf_slicer_settings.testing import box
 
 
 def test_section_is_reachable_from_the_root() -> None:
@@ -56,29 +50,17 @@ def test_multi_swap_report_is_constructible_from_the_root() -> None:
     assert SwapReport(1, (1, 1, 1), (2, 2, 2), False).name is None
 
 
-def test_read_project_objects_types_as_list_of_mesh_object(tmp: LocalPath) -> None:
+def test_read_project_objects_types_as_list_of_mesh_object(one_box_project: LocalPath) -> None:
     """The annotation the rename was for: read_project_objects' result assigned to list[MeshObject]
     — the root type — with each object carrying the span of its <mesh> element in its file's
     bytes."""
-    project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    objects: list[MeshObject] = read_project_objects(project)
+    objects: list[MeshObject] = read_project_objects(one_box_project)
     (obj,) = objects
     assert obj.file == "3D/Objects/object_1.model" and obj.id == "1"
     assert obj.world.apply((0, 0, 0)) == (0, 0, 1)
 
-    with zipfile.ZipFile(str(project)) as z:
+    with zipfile.ZipFile(str(one_box_project)) as z:
         text = z.read(obj.file).decode()
     _, start, end = obj.mesh_span
     region = text[start:end]
     assert region.startswith("<mesh>") and region.endswith("</mesh>")
-
-
-def test_multi_object_functions_are_importable_from_the_root() -> None:
-    """read_meshes, swap_meshes and put_3mfs are named from the root, and swap_meshes takes the
-    keyword arguments its callers will pass: names, at, layout, seed, gap and scrub."""
-    assert callable(read_meshes) and callable(put_3mfs)
-    params = inspect.signature(swap_meshes).parameters
-    assert [p for p in params if params[p].kind is inspect.Parameter.KEYWORD_ONLY] == [
-        "names", "at", "layout", "seed", "gap", "scrub"
-    ]

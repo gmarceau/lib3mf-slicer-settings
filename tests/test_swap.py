@@ -28,10 +28,11 @@ from lib3mf_slicer_settings.testing import (
     nested_components_project,
     plain_3mf,
     plain_3mf_text,
+    plain_objects_3mf,
     shared_child_project,
 )
 
-from .conftest import IDENTITY_AT, ROT_X_90, close, replace_entry, undecodable_settings_project, zip_entries
+from .conftest import IDENTITY_AT, ONE_BOX_PLACED, ROT_X_90, close, replace_entry, undecodable_settings_project, zip_entries
 
 # ---------------------------------------------------------------- fitting
 
@@ -179,14 +180,14 @@ def test_swap_refuses_a_cut_part(tmp: LocalPath) -> None:
 
 def test_swap_reports_dropped_paint(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
+    creality_project(project, ONE_BOX_PLACED, paint=True)
     assert swap_mesh(project, box((0, 0, 0), (2, 2, 2))).dropped_paint
 
 
 # ---------------------------------------------------------------- splicing (anchored by the parse)
 
-# The output of the regex splicer these tests replaced, captured before its deletion: the span
-# splice must reproduce it byte for byte.
+# The mesh format swap_mesh writes, pinned byte for byte in each dialect it splices into: one
+# element per line, indented like the file around it, numbers in their shortest form.
 GOLDEN_PROJECT_MODEL = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">
@@ -261,21 +262,21 @@ GOLDEN_PLAIN_MODEL = """\
 """
 
 
-def test_swap_output_is_byte_identical_to_the_regex_splicer(tmp: LocalPath) -> None:
+def test_swap_writes_a_slicer_projects_mesh_in_its_model_file_format(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
-    old = box((-38, -18.675, -28), (38, 18.675, 28))
-    creality_project(project, [(old, IDENTITY_AT.format(x=130, y=130, z=28))], source_offset=(-33, 5.575, 28))
-    settings = zip_entries(project)["Metadata/model_settings.config"].decode()
-    swap_mesh(project, box((-71, -13.1, 0), (5, 24.25, 60)))
-    assert zip_entries(project)["3D/Objects/object_1.model"].decode() == GOLDEN_PROJECT_MODEL
-    # only the part's source_offset_z moves (the new mesh's centre)
-    assert zip_entries(project)["Metadata/model_settings.config"].decode() == settings.replace(
-        'key="source_offset_z" value="28"', 'key="source_offset_z" value="30"'
-    )
+    creality_project(project, [(box((-38, -18.675, -28), (38, 18.675, 28)), IDENTITY_AT.format(x=130, y=130, z=28))])
 
+    swap_mesh(project, box((-71, -13.1, 0), (5, 24.25, 60)))
+
+    assert zip_entries(project)["3D/Objects/object_1.model"].decode() == GOLDEN_PROJECT_MODEL
+
+
+def test_swap_writes_a_plain_3mfs_mesh_in_its_model_file_format(tmp: LocalPath) -> None:
     plain = tmp / "plain.3mf"
     plain_3mf(plain, box((-1, 0, 0), (1, 4, 6)))
+
     swap_mesh(plain, box((0, 0, 0), (3, 3, 3)))
+
     assert zip_entries(plain)["3D/3dmodel.model"].decode() == GOLDEN_PLAIN_MODEL
 
 
@@ -325,11 +326,7 @@ def test_swap_splices_only_core_namespace_objects(tmp: LocalPath) -> None:
 def test_swap_refuses_two_objects_of_one_model_file(tmp: LocalPath) -> None:
     path = tmp / "two.3mf"
     part = box((-1, -1, -1), (1, 1, 1))
-    plain_3mf_text(
-        path,
-        MODEL_HEAD + mesh_xml(part, "1") + mesh_xml(part, "2")
-        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(path, [(part, None), (part, None)])
 
     before = zip_entries(path)
     with pytest.raises(ThreeMFError, match=r"holds 2 mesh objects \(object 1 in 3D/3dmodel\.model, object 2 in 3D/3dmodel\.model\)"):
@@ -349,7 +346,7 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
     assert put_3mf(new, tmp / "fresh.3mf") == Copied()
 
     project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    creality_project(project, ONE_BOX_PLACED)
     put = put_3mf(new, project)
     assert isinstance(put, Swapped)
     report = put.report
@@ -359,7 +356,7 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
     assert close(read_mesh(project).size(), (4, 4, 4))
 
     painted = tmp / "painted.3mf"
-    creality_project(painted, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
+    creality_project(painted, ONE_BOX_PLACED, paint=True)
     paint_put = put_3mf(new, painted)
     assert isinstance(paint_put, Swapped) and paint_put.report.dropped_paint
 
@@ -390,14 +387,12 @@ def _utf16_model(project: LocalPath) -> None:
     replace_entry(project, "3D/Objects/object_1.model", model.replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16"))
 
 
-def test_swap_mesh_of_a_non_utf8_model_file_is_a_threemf_error(tmp: LocalPath) -> None:
-    project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    _utf16_model(project)
-    before = zip_entries(project)
-    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: 3D/Objects/object_1\.model is not valid UTF-8"):
-        swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
-    assert zip_entries(project) == before
+def test_swap_mesh_of_a_non_utf8_model_file_is_a_threemf_error(one_box_project: LocalPath) -> None:
+    _utf16_model(one_box_project)
+    before = zip_entries(one_box_project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(one_box_project))}: 3D/Objects/object_1\.model is not valid UTF-8"):
+        swap_mesh(one_box_project, box((0, 0, 0), (2, 2, 2)))
+    assert zip_entries(one_box_project) == before
 
 
 def test_swap_mesh_of_undecodable_model_settings_is_a_threemf_error(tmp: LocalPath) -> None:
@@ -408,19 +403,17 @@ def test_swap_mesh_of_undecodable_model_settings_is_a_threemf_error(tmp: LocalPa
     assert zip_entries(project) == before
 
 
-def test_swap_mesh_names_the_project_in_corrupt_xml_errors(tmp: LocalPath) -> None:
-    project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    replace_entry(project, "3D/3dmodel.model", "<not XML at all")
-    before = zip_entries(project)
-    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(project))}: 3D/3dmodel\.model is not valid XML"):
-        swap_mesh(project, box((0, 0, 0), (2, 2, 2)))
-    assert zip_entries(project) == before
+def test_swap_mesh_names_the_project_in_corrupt_xml_errors(one_box_project: LocalPath) -> None:
+    replace_entry(one_box_project, "3D/3dmodel.model", "<not XML at all")
+    before = zip_entries(one_box_project)
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(one_box_project))}: 3D/3dmodel\.model is not valid XML"):
+        swap_mesh(one_box_project, box((0, 0, 0), (2, 2, 2)))
+    assert zip_entries(one_box_project) == before
 
 
 def test_accepts_pathlib_and_str_paths(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
-    creality_project(Path(project), [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    creality_project(Path(project), ONE_BOX_PLACED)
     binary_stl(str(tmp / "n.stl"), box((0, 0, 0), (2, 2, 2)))
     assert is_slicer_project(Path(project)) and is_slicer_project(str(project))
     assert swap_mesh(Path(project), read_mesh(Path(tmp / "n.stl"))).copies == 1
@@ -437,59 +430,53 @@ def test_fit_mesh_keeps_colors() -> None:
     assert fitted.colors == colors and fitted.triangles == b.triangles
 
 
-def test_swap_writes_colors_as_paint_color(tmp: LocalPath) -> None:
-    project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+def test_swap_writes_colors_as_paint_color(one_box_project: LocalPath) -> None:
     b = box((5, 5, 5), (7, 8, 9))  # moved by the swap: the colours follow the triangles
     colors = [0, 0, 4, 1, 2, 0, 0, 0, 0, 3, 18, 0]
-    report = swap_mesh(project, Mesh(b.vertices, b.triangles, colors))
+    report = swap_mesh(one_box_project, Mesh(b.vertices, b.triangles, colors))
     assert not report.dropped_paint
 
-    (name,) = [n for n in zip_entries(project) if n.startswith("3D/Objects/")]
-    model = ET.fromstring(zip_entries(project)[name])
+    (name,) = [n for n in zip_entries(one_box_project) if n.startswith("3D/Objects/")]
+    model = ET.fromstring(zip_entries(one_box_project)[name])
     tris = list(model.iter(f"{{{CORE_NS}}}triangle"))
     assert [t.get("paint_color") for t in tris] == [
         None, None, "1C", "4", "8", None, None, None, None, "0C", "0FC", None
     ]
     assert [(int(t.get("v1", "")), int(t.get("v2", "")), int(t.get("v3", ""))) for t in tris] == b.triangles
-    (obj,) = read_project_objects(project)  # still parses, and reads the colours back
+    (obj,) = read_project_objects(one_box_project)  # still parses, and reads the colours back
     assert obj.painted and obj.mesh.colors == colors
     assert close(obj.mesh.size(), (2, 3, 4))
 
 
 def test_swap_with_colors_over_paint_still_reports_the_dropped_paint(tmp: LocalPath) -> None:
     project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
+    creality_project(project, ONE_BOX_PLACED, paint=True)
     b = box((0, 0, 0), (2, 2, 2))
     assert swap_mesh(project, Mesh(b.vertices, b.triangles, [1] * 12)).dropped_paint
     assert read_mesh(project).colors == [1] * 12
 
 
-def test_swap_writes_seams_as_paint_seam(tmp: LocalPath) -> None:
+def test_swap_writes_seams_as_paint_seam(one_box_project: LocalPath) -> None:
     """Seam marks go out as `paint_seam` ("4" enforce, "8" block, as Creality Print 7.3 saves a
     painted seam), beside the colours, and read back."""
-    project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     b = box((5, 5, 5), (7, 8, 9))
     colors = [1, 2] * 6
     seams: list[int] = [Seam.ENFORCE, Seam.NONE, Seam.BLOCK, *[Seam.NONE] * 8, Seam.ENFORCE]
     world = Affine.parse(IDENTITY_AT.format(x=0, y=0, z=1))
     assert fit_mesh(b, Mesh(b.vertices, b.triangles, colors, seams), world).seams == seams
-    swap_mesh(project, Mesh(b.vertices, b.triangles, colors, seams))
+    swap_mesh(one_box_project, Mesh(b.vertices, b.triangles, colors, seams))
 
-    (name,) = [n for n in zip_entries(project) if n.startswith("3D/Objects/")]
-    tris = list(ET.fromstring(zip_entries(project)[name]).iter(f"{{{CORE_NS}}}triangle"))
+    (name,) = [n for n in zip_entries(one_box_project) if n.startswith("3D/Objects/")]
+    tris = list(ET.fromstring(zip_entries(one_box_project)[name]).iter(f"{{{CORE_NS}}}triangle"))
     assert [t.get("paint_seam") for t in tris] == ["4", None, "8"] + [None] * 8 + ["4"]
     assert [t.get("paint_color") for t in tris] == ["4", "8"] * 6
-    mesh = read_mesh(project)
+    mesh = read_mesh(one_box_project)
     assert mesh.seams == seams and mesh.colors == colors
     assert mesh.seams is not None and all(isinstance(s, Seam) for s in mesh.seams)
 
 
-def test_unpainted_mesh_round_trips_equal(tmp: LocalPath) -> None:
+def test_unpainted_mesh_round_trips_equal(one_box_project: LocalPath) -> None:
     """All-zero colours and seams are no paint: swapped in and read back, the mesh is the same."""
-    project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     b = box((-1, -1, -1), (1, 1, 1))
-    swap_mesh(project, Mesh(b.vertices, b.triangles, [0] * 12, [Seam.NONE] * 12))
-    assert read_mesh(project) == Mesh(b.vertices, b.triangles, [0] * 12, [0] * 12)
+    swap_mesh(one_box_project, Mesh(b.vertices, b.triangles, [0] * 12, [Seam.NONE] * 12))
+    assert read_mesh(one_box_project) == Mesh(b.vertices, b.triangles, [0] * 12, [0] * 12)

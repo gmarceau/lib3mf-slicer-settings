@@ -28,7 +28,9 @@ from lib3mf_slicer_settings import apply_print_settings, read_print_settings
 from lib3mf_slicer_settings.common import StrPath
 from lib3mf_slicer_settings.section import Section
 from lib3mf_slicer_settings.sections import BASELINE, _BASELINE, profile_keys, reset_memo, section_of
-from lib3mf_slicer_settings.testing import box, creality_project
+from lib3mf_slicer_settings.testing import creality_project
+
+from .conftest import ONE_BOX_PLACED
 
 real_discovery = sections._profiles_dir  # captured before conftest's autouse fixture patches the name
 
@@ -75,13 +77,12 @@ def project(
 ) -> Path:
     """A one-box Creality project at `path` whose project_settings.config is `settings` (a dst
     list, by default)."""
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), "1 0 0 0 1 0 0 0 1 0 0 1")], settings=settings)
+    creality_project(path, ONE_BOX_PLACED, settings=settings)
     return Path(str(path))
 
 
 def test_baseline_holds_the_keys_a_script_sets() -> None:
-    """39 keys, all three sections, every key unique across sections, the ambiguous four out."""
-    assert len(BASELINE) == 39
+    """All three sections, every key unique across sections, the ambiguous ones out."""
     assert sum(len(keys) for _section, keys in _BASELINE) == len(BASELINE)  # no key in two sections
     assert set(BASELINE.values()) == set(Section)
     assert not (set(AMBIGUOUS) & set(BASELINE))

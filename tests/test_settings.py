@@ -26,10 +26,9 @@ from lib3mf_slicer_settings.settings import (
 )
 from lib3mf_slicer_settings.testing import box, creality_project, creality_settings, plain_3mf, settings_json
 
-from .conftest import zip_entries
+from .conftest import ONE_BOX_PLACED, file_stamp, zip_entries
 
 SETTINGS = "Metadata/project_settings.config"
-PLACED = "1 0 0 0 1 0 0 0 1 0 0 1"
 
 CREALITY_SETTINGS = """\
 {
@@ -88,7 +87,7 @@ and the preset slots change."""
 
 def project(tmp: LocalPath, filaments: int = 1) -> LocalPath:
     path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings_json(creality_settings(filaments)))
+    creality_project(path, ONE_BOX_PLACED, settings=settings_json(creality_settings(filaments)))
     return path
 
 
@@ -246,7 +245,7 @@ def test_settings_are_written_like_creality_print_writes_them(write: Callable[[d
 
 def test_apply_keeps_the_layout_creality_print_saved(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=CREALITY_SETTINGS)
+    creality_project(path, ONE_BOX_PLACED, settings=CREALITY_SETTINGS)
 
     apply_print_settings(path, {"layer_height": 0.2, "fan_max_speed": 60})
 
@@ -282,18 +281,16 @@ def test_bad_value_is_an_error_and_nothing_is_written(tmp: LocalPath) -> None:
 
 def test_no_change_leaves_the_file_untouched(tmp: LocalPath) -> None:
     path = project(tmp)
-    stamp = path.stat().st_mtime_ns
+    stamp = file_stamp(path)
     report = apply_print_settings(path, {"wall_loops": 2, "sparse_infill_density": "15%", "outer_wall_speed": 200})
-    assert report.changed == {} and path.stat().st_mtime_ns == stamp
+    assert report.changed == {} and file_stamp(path) == stamp
 
 
-def test_keeps_the_files_own_formatting(tmp: LocalPath) -> None:
-    path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)])  # {"layer_height": "0.2", "wall_loops": "5"}
-    report = apply_print_settings(path, {"wall_loops": 3})
+def test_keeps_the_files_own_formatting(one_box_project: LocalPath) -> None:
+    report = apply_print_settings(one_box_project, {"wall_loops": 3})
     assert report.changed == {"wall_loops": ("5", "3")}
     # compact, and no trailing newline: kept as is, only the changed value's bytes are swapped
-    assert zip_entries(path)[SETTINGS].decode() == '{"layer_height": "0.2", "wall_loops": "3"}'
+    assert zip_entries(one_box_project)[SETTINGS].decode() == '{"layer_height": "0.2", "wall_loops": "3"}'
 
 
 @pytest.mark.parametrize("space", ["", " "], ids=["no-space", "space-before-colon"])
@@ -303,7 +300,7 @@ def test_rewrites_only_the_changed_values_not_the_formatting(tmp: LocalPath, spa
         f'{{\r\n  "layer_height"{space}: "0.2",\r\n  "wall_loops"{space}: "5",\r\n'
         f'  "fan_max_speed"{space}: ["90"],\r\n  "different_settings_to_system"{space}: ["", "", ""]\r\n}}'
     )
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
+    creality_project(path, ONE_BOX_PLACED, settings=original)
     report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": [30]})
     # 2-space indent, CRLF, no trailing newline, a space before the colon or none: everything but
     # the changed values is kept as is
@@ -336,7 +333,7 @@ def test_multiline_list_values_keep_their_layout(tmp: LocalPath, indent: str, eo
             "}",
         ]
     )
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
+    creality_project(path, ONE_BOX_PLACED, settings=original)
     report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": [30]})
     # 4-space, 2-space or tab indent, LF or CRLF, no trailing newline: the multi-line list values
     # keep their layout — the user-set fan_max_speed, and the preset-slot list the apply rewrites —
@@ -367,7 +364,7 @@ def test_starts_the_preset_list_when_the_slicer_saved_none(tmp: LocalPath) -> No
     settings = creality_settings(filaments=2)
     del settings["different_settings_to_system"]
     path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings_json(settings))
+    creality_project(path, ONE_BOX_PLACED, settings=settings_json(settings))
     report = apply_print_settings(path, {"wall_loops": 3, "fan_max_speed": 30})
     assert stored(path)["different_settings_to_system"] == ["wall_loops", "fan_max_speed", "fan_max_speed", ""]
     assert report.changes["wall_loops"].marked
@@ -380,7 +377,7 @@ def test_starts_the_preset_list_when_the_slicer_saved_none(tmp: LocalPath) -> No
 def test_adds_the_preset_list_keeping_the_formatting(tmp: LocalPath) -> None:
     path = tmp / "proj.3mf"
     original = '{\r\n  "wall_loops": "5",\r\n  "filament_settings_id": ["PETG"]\r\n}'
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=original)
+    creality_project(path, ONE_BOX_PLACED, settings=original)
     apply_print_settings(path, {"wall_loops": 3})
     assert zip_entries(path)[SETTINGS].decode() == (
         '{\r\n  "wall_loops": "3",\r\n  "filament_settings_id": ["PETG"],\r\n'
@@ -388,17 +385,13 @@ def test_adds_the_preset_list_keeping_the_formatting(tmp: LocalPath) -> None:
     )
 
 
-def test_no_preset_list_without_filament_presets_or_a_marked_key(tmp: LocalPath) -> None:
-    path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)])  # {"layer_height": "0.2", "wall_loops": "5"}
-    assert not apply_print_settings(path, {"wall_loops": 3}).changes["wall_loops"].marked
-    assert "different_settings_to_system" not in stored(path)
-    path = tmp / "proj2.3mf"
-    creality_project(
-        path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings='{"made_up": "1", "filament_settings_id": ["PETG"]}'
-    )
-    apply_print_settings(path, {"made_up": 2})  # unclassified: nothing to mark, no list started
-    assert "different_settings_to_system" not in stored(path)
+def test_no_preset_list_without_filament_presets_or_a_marked_key(tmp: LocalPath, one_box_project: LocalPath) -> None:
+    assert not apply_print_settings(one_box_project, {"wall_loops": 3}).changes["wall_loops"].marked
+    assert "different_settings_to_system" not in stored(one_box_project)
+    other = tmp / "proj2.3mf"
+    creality_project(other, ONE_BOX_PLACED, settings='{"made_up": "1", "filament_settings_id": ["PETG"]}')
+    apply_print_settings(other, {"made_up": 2})  # unclassified: nothing to mark, no list started
+    assert "different_settings_to_system" not in stored(other)
 
 
 def test_read_print_settings(tmp: LocalPath) -> None:
@@ -416,7 +409,7 @@ def test_read_print_settings(tmp: LocalPath) -> None:
 )
 def test_unreadable_settings_are_a_threemf_error(tmp: LocalPath, settings: str | bytes, message: str) -> None:
     path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings)
+    creality_project(path, ONE_BOX_PLACED, settings=settings)
     before = zip_entries(path)
     for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
         with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {SETTINGS} is {message}"):
@@ -430,7 +423,7 @@ def test_unreadable_settings_are_a_threemf_error(tmp: LocalPath, settings: str |
 )
 def test_non_string_values_are_a_threemf_error(tmp: LocalPath, settings: str) -> None:
     path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), PLACED)], settings=settings)
+    creality_project(path, ONE_BOX_PLACED, settings=settings)
     before = zip_entries(path)
     for call in (read_print_settings, lambda p: apply_print_settings(p, {"wall_loops": 5})):
         with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {SETTINGS}: non-string value\(s\)"):

@@ -48,7 +48,7 @@ from lib3mf_slicer_settings.testing import (
     two_part_project,
 )
 
-from .conftest import IDENTITY_AT, REAL_ROOT, close, put_3mfs, swap_meshes, zip_entries
+from .conftest import IDENTITY_AT, PLACED, REAL_ROOT, close, put_3mfs, swap_meshes, zip_entries
 
 DATA = REAL_ROOT / "tests" / "data"
 CUBE = DATA / "creality_print_7_3_cube.3mf"
@@ -376,7 +376,6 @@ def test_settings_survive_a_swap_and_an_added_object(cube: LocalPath) -> None:
 # ---------------------------------------------------------------- the builders against the real project
 
 CUBE_MESH = box((-1, -1, -1), (1, 1, 1))
-PLACED = IDENTITY_AT.format(x=0, y=0, z=1)
 MOVED = IDENTITY_AT.format(x=20, y=0, z=1)
 
 SLICER_BUILDERS: dict[str, Callable[[LocalPath], None]] = {

@@ -8,6 +8,7 @@ import json
 import struct
 import zipfile
 from collections.abc import Iterable
+from html import escape
 
 from ._xmledit import CORE_NS
 from .common import StrPath, as_path
@@ -153,17 +154,40 @@ def plain_3mf_text(path: StrPath, model: str) -> None:
     write_zip(path, {"[Content_Types].xml": PLAIN_CONTENT_TYPES, "_rels/.rels": RELS, "3D/3dmodel.model": model})
 
 
-def paint_color_3mf(path: StrPath, mesh: Mesh, codes: list[str | None]) -> None:
-    """A plain 3MF of `mesh` whose triangles carry the `paint_color` values `codes` (one per
-    triangle, None for no attribute) verbatim, as a slicer saves multi-colour paint: whole
-    triangles ("1C") or subdivided ones (longer strings)."""
+def paint_color_3mf(path: StrPath, mesh: Mesh, codes: list[str | None], attribute: str = "paint_color") -> None:
+    """A plain 3MF of `mesh` whose triangles carry the paint attribute `attribute` (`paint_color`,
+    or `paint_seam`) with the values `codes` (one per triangle, None for no attribute) verbatim, as
+    a slicer saves paint: whole triangles ("1C") or subdivided ones (longer strings)."""
     verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in mesh.vertices)
     tris = "".join(
-        f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' paint_color="{code}"' if code is not None else "") + "/>"
+        f'<triangle v1="{a}" v2="{b}" v3="{c}"' + (f' {attribute}="{code}"' if code is not None else "") + "/>"
         for (a, b, c), code in zip(mesh.triangles, codes, strict=True)
     )
     obj = f'  <object id="1" type="model"><mesh><vertices>{verts}</vertices><triangles>{tris}</triangles></mesh></object>\n'
     plain_3mf_text(path, MODEL_HEAD + obj + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+
+
+def plain_objects_3mf(
+    path: StrPath,
+    objects: Iterable[tuple[Mesh, str | None]],
+    *,
+    items: Iterable[str] | None = None,
+    extra: str = "",
+) -> None:
+    """A plain 3MF of several mesh objects in the root model: object K (1-based) of `objects`, a
+    (mesh, name), has id K and a `name` attribute when it has a name. `extra` is more <object> XML
+    after them (a parent, say); `items` the objectids of the build items, by default one per mesh
+    object in order."""
+    listed = list(objects)
+    resources = "".join(
+        mesh_xml(mesh, str(k)).replace(f'id="{k}"', f'id="{k}" name="{escape(name, quote=True)}"', 1)
+        if name is not None
+        else mesh_xml(mesh, str(k))
+        for k, (mesh, name) in enumerate(listed, start=1)
+    )
+    ids = list(items) if items is not None else [str(k) for k in range(1, len(listed) + 1)]
+    build = "".join(f'<item objectid="{i}"/>' for i in ids)
+    plain_3mf_text(path, MODEL_HEAD + resources + extra + f" </resources>\n <build>{build}</build>\n</model>\n")
 
 
 def compact_3mf(path: StrPath, mesh: Mesh) -> None:

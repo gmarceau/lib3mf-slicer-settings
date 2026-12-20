@@ -27,7 +27,7 @@ from lib3mf_slicer_settings.testing import (
     write_zip,
 )
 
-from .conftest import IDENTITY_AT, ROT_X_90, replace_entry, zip_entries
+from .conftest import IDENTITY_AT, ONE_BOX_PLACED, ROT_X_90, replace_entry, zip_entries
 
 
 # ---------------------------------------------------------------- reading
@@ -58,7 +58,7 @@ def test_read_slicer_project_with_different_meshes_is_an_error(tmp: LocalPath) -
 
 def test_slicer_project_detection(tmp: LocalPath) -> None:
     plain_3mf(tmp / "plain.3mf", box((0, 0, 0), (1, 1, 1)))
-    creality_project(tmp / "proj.3mf", [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
+    creality_project(tmp / "proj.3mf", ONE_BOX_PLACED)
     assert not is_slicer_project(tmp / "plain.3mf")
     assert is_slicer_project(tmp / "proj.3mf")
     assert not is_slicer_project(tmp / "missing.3mf")
@@ -227,30 +227,24 @@ def test_put_3mf_refuses_to_overwrite_a_non_zip(tmp: LocalPath) -> None:
 
 
 @pytest.mark.parametrize("name", ["3D/3dmodel.model", "3D/Objects/object_1.model"])
-def test_malformed_xml_is_a_threemf_error(tmp: LocalPath, name: str) -> None:
-    path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    replace_entry(path, name, "<not XML at all")
-    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: {re.escape(name)} is not valid XML"):
-        read_mesh(path)
+def test_malformed_xml_is_a_threemf_error(one_box_project: LocalPath, name: str) -> None:
+    replace_entry(one_box_project, name, "<not XML at all")
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(one_box_project))}: {re.escape(name)} is not valid XML"):
+        read_mesh(one_box_project)
 
 
-def test_missing_root_model_is_a_threemf_error(tmp: LocalPath) -> None:
-    path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    entries: dict[str, str | bytes] = {name: data for name, data in zip_entries(path).items() if name != "3D/3dmodel.model"}
-    write_zip(path, entries)
+def test_missing_root_model_is_a_threemf_error(one_box_project: LocalPath) -> None:
+    entries: dict[str, str | bytes] = {name: data for name, data in zip_entries(one_box_project).items() if name != "3D/3dmodel.model"}
+    write_zip(one_box_project, entries)
     with pytest.raises(ThreeMFError, match=r"no 3D/3dmodel\.model entry \(the root model\)"):
-        read_mesh(path)
+        read_mesh(one_box_project)
 
 
-def test_component_naming_a_missing_model_is_a_threemf_error(tmp: LocalPath) -> None:
-    path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    entries: dict[str, str | bytes] = {name: data for name, data in zip_entries(path).items() if name != "3D/Objects/object_1.model"}
-    write_zip(path, entries)
+def test_component_naming_a_missing_model_is_a_threemf_error(one_box_project: LocalPath) -> None:
+    entries: dict[str, str | bytes] = {name: data for name, data in zip_entries(one_box_project).items() if name != "3D/Objects/object_1.model"}
+    write_zip(one_box_project, entries)
     with pytest.raises(ThreeMFError, match=r"no 3D/Objects/object_1\.model entry \(a component of the root model\)"):
-        read_mesh(path)
+        read_mesh(one_box_project)
 
 
 def test_build_item_naming_a_missing_object_is_a_threemf_error(tmp: LocalPath) -> None:
@@ -263,13 +257,11 @@ def test_build_item_naming_a_missing_object_is_a_threemf_error(tmp: LocalPath) -
         read_mesh(path)
 
 
-def test_component_naming_a_missing_object_is_a_threemf_error(tmp: LocalPath) -> None:
-    path = tmp / "proj.3mf"
-    creality_project(path, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    model = zip_entries(path)["3D/3dmodel.model"].decode()
-    replace_entry(path, "3D/3dmodel.model", model.replace('objectid="1"', 'objectid="9"'))
-    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(path))}: object 9 in 3D/Objects/object_1\.model is not found"):
-        read_mesh(path)
+def test_component_naming_a_missing_object_is_a_threemf_error(one_box_project: LocalPath) -> None:
+    model = zip_entries(one_box_project)["3D/3dmodel.model"].decode()
+    replace_entry(one_box_project, "3D/3dmodel.model", model.replace('objectid="1"', 'objectid="9"'))
+    with pytest.raises(ThreeMFError, match=rf"^{re.escape(str(one_box_project))}: object 9 in 3D/Objects/object_1\.model is not found"):
+        read_mesh(one_box_project)
 
 
 def test_placed_object_without_a_mesh_is_a_threemf_error(tmp: LocalPath) -> None:
@@ -375,7 +367,7 @@ def test_read_mesh_has_no_colors_without_paint_color(tmp: LocalPath) -> None:
     paint_color_3mf(path, box((0, 0, 0), (1, 1, 1)), [None] * 12)
     assert read_mesh(path).colors is None
     painted = tmp / "supports.3mf"  # support paint is not colour
-    creality_project(painted, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))], paint=True)
+    creality_project(painted, ONE_BOX_PLACED, paint=True)
     assert read_mesh(painted).colors is None
 
 
@@ -385,19 +377,10 @@ def test_read_mesh_has_no_colors_with_subdivided_paint(tmp: LocalPath) -> None:
     assert read_mesh(path).colors is None
 
 
-def test_read_mesh_has_no_seams_without_or_with_subdivided_seam_paint(tmp: LocalPath) -> None:
-    project = tmp / "proj.3mf"
-    creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
-    assert read_mesh(project).seams is None
+def test_read_mesh_has_no_seams_without_or_with_subdivided_seam_paint(tmp: LocalPath, one_box_project: LocalPath) -> None:
+    assert read_mesh(one_box_project).seams is None
     # A triangle painted in parts, as Creality Print 7.3 saved one: seam marks can't express it.
-    b = box((0, 0, 0), (1, 1, 1))
-    verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in b.vertices)
-    marks = ['"4"', '"44002400A0446300030003"'] + [None] * 10
-    tris = "".join(
-        f'<triangle v1="{a}" v2="{c}" v3="{d}"' + (f" paint_seam={m}" if m else "") + "/>"
-        for (a, c, d), m in zip(b.triangles, marks)
-    )
-    obj = f'  <object id="1" type="model"><mesh><vertices>{verts}</vertices><triangles>{tris}</triangles></mesh></object>\n'
     path = tmp / "subdivided.3mf"
-    plain_3mf_text(path, MODEL_HEAD + obj + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
+    marks = ["4", "44002400A0446300030003"] + [None] * 10
+    paint_color_3mf(path, box((0, 0, 0), (1, 1, 1)), marks, attribute="paint_seam")
     assert read_mesh(path).seams is None

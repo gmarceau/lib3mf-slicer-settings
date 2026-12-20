@@ -16,18 +16,16 @@ from lib3mf_slicer_settings.project import read_mesh, read_meshes, read_meshes_a
 from lib3mf_slicer_settings.scrub import private_paths
 from lib3mf_slicer_settings.swap import Copied, Swapped, swap_mesh
 from lib3mf_slicer_settings.testing import (
-    MODEL_HEAD,
     PUFF_KIT_PLACEMENT,
     binary_stl,
     box,
     copies_project,
     creality_project,
     creality_settings,
-    mesh_xml,
     multi_item_project,
     named_project,
     plain_3mf,
-    plain_3mf_text,
+    plain_objects_3mf,
     puff_kit_project,
     settings_json,
     shared_child_project,
@@ -35,11 +33,7 @@ from lib3mf_slicer_settings.testing import (
     write_zip,
 )
 
-from .conftest import IDENTITY_AT, ROT_X_90, put_3mfs, swap_meshes, zip_entries
-
-
-def close(a: Vec, b: Vec, tol: float = 1e-6) -> bool:
-    return all(math.isclose(x, y, abs_tol=tol) for x, y in zip(a, b))
+from .conftest import IDENTITY_AT, ROT_X_90, put_3mfs, replace_entry, swap_meshes, zip_entries
 
 
 def lowest_world_z(path: LocalPath) -> list[float]:
@@ -52,6 +46,9 @@ def world_centres(path: LocalPath) -> list[Vec]:
     return [o.world.apply(o.mesh.center()) for o in read_project_objects(path)]
 
 
+WITHOUT_OFFSETS = re.compile(r'(key="source_offset_[xyz]" value=")[^"]*"')
+"""Matches a source_offset_* record up to its value: `.sub(r"\1", text)` blanks the values."""
+
 A, B = box((-1, -1, -1), (1, 1, 1)), box((-2, -3, -4), (2, 3, 4))
 TWO = [(A, IDENTITY_AT.format(x=100, y=100, z=1), "alpha"), (B, IDENTITY_AT.format(x=150, y=100, z=4), "beta")]
 
@@ -62,11 +59,7 @@ TWO = [(A, IDENTITY_AT.format(x=100, y=100, z=1), "alpha"), (B, IDENTITY_AT.form
 def test_read_project_objects_follows_the_build_items(tmp: LocalPath) -> None:
     """The order of the root model's <item>s, not of the model files or of the <object>s."""
     path = tmp / "items.3mf"
-    plain_3mf_text(
-        path,
-        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2")
-        + ' </resources>\n <build><item objectid="2"/><item objectid="1"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(path, [(A, None), (B, None)], items=["2", "1"])
     assert [o.id for o in read_project_objects(path)] == ["2", "1"]
 
     named = tmp / "named.3mf"
@@ -80,11 +73,7 @@ def test_read_project_objects_follows_the_components_inside_a_parent(tmp: LocalP
         '  <object id="9" type="model"><components><component objectid="2"/><component objectid="1"/>'
         "</components></object>\n"
     )
-    plain_3mf_text(
-        path,
-        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2") + parent
-        + ' </resources>\n <build><item objectid="9"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(path, [(A, None), (B, None)], items=["9"], extra=parent)
     objects = read_project_objects(path)
     assert [o.id for o in objects] == ["2", "1"]
     assert [o.parent for o in objects] == ["9", "9"]
@@ -99,11 +88,7 @@ def test_mesh_objects_carry_their_parent_and_name(tmp: LocalPath) -> None:
 
 def test_names_fall_back_to_the_object_attribute(tmp: LocalPath) -> None:
     path = tmp / "plain.3mf"
-    plain_3mf_text(
-        path,
-        MODEL_HEAD + mesh_xml(A, "1").replace('id="1"', 'id="1" name="cube"') + mesh_xml(B, "2")
-        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(path, [(A, "cube"), (B, None)])
     assert [(o.parent, o.name) for o in read_project_objects(path)] == [(None, "cube"), (None, None)]
 
 
@@ -127,11 +112,7 @@ def test_read_meshes_and_names_feeds_swap_meshes(tmp: LocalPath) -> None:
     """read_meshes_and_names gives each mesh its object's name, None when it has none, and its
     names go straight to swap_meshes: a None name keeps the object's name and matches by position."""
     source = tmp / "source.3mf"
-    plain_3mf_text(
-        source,
-        MODEL_HEAD + mesh_xml(B, "1").replace('id="1"', 'id="1" name="alpha"') + mesh_xml(A, "2")
-        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(source, [(B, "alpha"), (A, None)])
     meshes, names = read_meshes_and_names(source)
     assert (meshes, names) == ([B, A], ["alpha", None])
     stl = tmp / "part.stl"
@@ -158,12 +139,12 @@ def test_reads_do_without_names_from_a_bad_model_settings(tmp: LocalPath, bad: b
     swap, which must rewrite it, still refuses it and leaves the file untouched."""
     project = tmp / "named.3mf"
     named_project(project, TWO)
-    write_zip(project, {**zip_entries(project), "Metadata/model_settings.config": bad})
+    replace_entry(project, "Metadata/model_settings.config", bad)
     assert [o.name for o in read_project_objects(project)] == [None, None]
     assert [m.size() for m in read_meshes(project)] == [(2, 2, 2), (4, 6, 8)]
     one = tmp / "one.3mf"
     creality_project(one, [(A, IDENTITY_AT.format(x=0, y=0, z=1))])
-    write_zip(one, {**zip_entries(one), "Metadata/model_settings.config": bad})
+    replace_entry(one, "Metadata/model_settings.config", bad)
     assert read_mesh(one).size() == (2, 2, 2)
 
     before = zip_entries(project)
@@ -205,8 +186,7 @@ def test_swap_meshes_two_by_position_keeps_everything_but_the_meshes(tmp: LocalP
     # nothing else changed (names, extruders, plate, assemble)
     settings = after["Metadata/model_settings.config"].decode()
     assert _offsets(settings) == [("x", "5"), ("y", "10"), ("z", "15"), ("x", "6"), ("y", "7"), ("z", "8")]
-    strip = re.compile(r'(key="source_offset_[xyz]" value=")[^"]*"')
-    assert strip.sub(r"\1", settings) == strip.sub(r"\1", before["Metadata/model_settings.config"].decode())
+    assert WITHOUT_OFFSETS.sub(r"\1", settings) == WITHOUT_OFFSETS.sub(r"\1", before["Metadata/model_settings.config"].decode())
     assert [o.name for o in read_project_objects(project)] == ["alpha", "beta"]
 
 
@@ -262,8 +242,7 @@ def test_swap_meshes_of_two_parts_of_one_parent_sets_each_parts_records(tmp: Loc
     after = zip_entries(project)
     settings = after["Metadata/model_settings.config"].decode()
     assert _offsets(settings) == [("x", "5"), ("y", "10"), ("z", "15"), ("x", "6"), ("y", "7"), ("z", "8")]
-    strip = re.compile(r'(key="source_offset_[xyz]" value=")[^"]*"')
-    assert strip.sub(r"\1", settings) == strip.sub(r"\1", before["Metadata/model_settings.config"].decode())
+    assert WITHOUT_OFFSETS.sub(r"\1", settings) == WITHOUT_OFFSETS.sub(r"\1", before["Metadata/model_settings.config"].decode())
     assert after["3D/3dmodel.model"] == before["3D/3dmodel.model"]
 
 
@@ -289,11 +268,7 @@ def test_swap_meshes_keeps_copies_together(tmp: LocalPath) -> None:
 
 def test_swap_meshes_of_a_plain_3mf(tmp: LocalPath) -> None:
     path = tmp / "plain.3mf"
-    plain_3mf_text(
-        path,
-        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2")
-        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(path, [(A, None), (B, None)])
     swap_meshes(path, [box((0, 0, 0), (4, 4, 4)), box((0, 0, 0), (6, 6, 6))])
     assert [m.size() for m in read_meshes(path)] == [(4, 4, 4), (6, 6, 6)]
     assert [m.center()[:2] for m in read_meshes(path)] == [A.center()[:2], B.center()[:2]]
@@ -355,9 +330,8 @@ def test_swap_meshes_matches_names_in_another_order(tmp: LocalPath) -> None:
     assert [m.size() for m in read_meshes(project)] == [(1, 2, 3), (10, 10, 10)]
     assert [(r.name, r.new_size) for r in report.objects] == [("alpha", (1, 2, 3)), ("beta", (10, 10, 10))]  # build order
     assert [o.name for o in read_project_objects(project)] == ["alpha", "beta"]
-    strip = re.compile(r'(key="source_offset_[xyz]" value=")[^"]*"')
     settings = zip_entries(project)["Metadata/model_settings.config"].decode()
-    assert strip.sub(r"\1", settings) == strip.sub(r"\1", before["Metadata/model_settings.config"].decode())
+    assert WITHOUT_OFFSETS.sub(r"\1", settings) == WITHOUT_OFFSETS.sub(r"\1", before["Metadata/model_settings.config"].decode())
     assert _offsets(settings) == [("x", "0.5"), ("y", "1"), ("z", "1.5"), ("x", "5"), ("y", "5"), ("z", "5")]
 
 
@@ -402,11 +376,7 @@ def test_swap_meshes_names_one_part_of_a_parent(tmp: LocalPath) -> None:
 
 def test_swap_meshes_names_the_objects_of_a_plain_3mf(tmp: LocalPath) -> None:
     path = tmp / "plain.3mf"
-    plain_3mf_text(
-        path,
-        MODEL_HEAD + mesh_xml(A, "1").replace('id="1"', 'id="1" name="cube"') + mesh_xml(B, "2")
-        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(path, [(A, "cube"), (B, None)])
     report = swap_meshes(path, [box((0, 0, 0), (4, 4, 4)), box((0, 0, 0), (6, 6, 6))], names=["first", "second"])
     assert [r.name for r in report.objects] == ["first", "second"]
     assert [o.name for o in read_project_objects(path)] == ["first", "second"]
@@ -506,11 +476,7 @@ def test_swap_meshes_adds_or_removes_only_in_the_slicer_layout(tmp: LocalPath) -
     removing objects is refused, the file left untouched."""
     project = tmp / "plain.3mf"
     parent = '  <object id="9" type="model"><components><component objectid="2"/></components></object>\n'
-    plain_3mf_text(
-        project,
-        MODEL_HEAD + mesh_xml(A, "1") + mesh_xml(B, "2") + parent
-        + ' </resources>\n <build><item objectid="1"/><item objectid="9"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(project, [(A, None), (B, None)], items=["1", "9"], extra=parent)
     before = project.read(mode="rb")
     for count in (1, 3):
         with pytest.raises(ThreeMFError, match="write the file afresh"):
@@ -761,7 +727,7 @@ def test_swap_meshes_adds_with_the_root_models_own_production_prefix(tmp: LocalP
     entries = zip_entries(project)
     root = entries["3D/3dmodel.model"].decode()
     root = root.replace("xmlns:p=", "xmlns:prod=").replace("p:path=", "prod:path=").replace('requiredextensions="p"', 'requiredextensions="prod"')
-    write_zip(project, {**entries, "3D/3dmodel.model": root})
+    replace_entry(project, "3D/3dmodel.model", root)
 
     swap_meshes(project, [A, B])
 
@@ -778,7 +744,7 @@ def test_swap_meshes_adds_with_a_prefixed_core_namespace(tmp: LocalPath) -> None
     entries = zip_entries(project)
     root = entries["3D/3dmodel.model"].decode()
     root = re.sub(r"<(/?)(\w+)([\s/>])", r"<\1m:\2\3", root.replace(' xmlns="', ' xmlns:m="', 1))
-    write_zip(project, {**entries, "3D/3dmodel.model": root})
+    replace_entry(project, "3D/3dmodel.model", root)
 
     swap_meshes(project, [A, B])
 
@@ -875,8 +841,8 @@ def test_swap_meshes_reports_the_paint_it_drops_object_by_object(tmp: LocalPath)
     reports dropped paint. Nothing is painted after the swap."""
     project = tmp / "painted.3mf"
     named_project(project, TWO, paint=True)
-    entries = zip_entries(project)
-    write_zip(project, {**entries, "3D/Objects/object_2.model": entries["3D/Objects/object_2.model"].replace(b' paint_supports="4"', b"")})
+    unpainted = zip_entries(project)["3D/Objects/object_2.model"].replace(b' paint_supports="4"', b"")
+    replace_entry(project, "3D/Objects/object_2.model", unpainted)
     assert [o.painted for o in read_project_objects(project)] == [True, False]
 
     report = swap_meshes(project, [A, B])
@@ -937,7 +903,7 @@ def _apart(a: tuple[Vec, Vec], b: tuple[Vec, Vec], gap: float) -> bool:
 
 def _with_settings(path: LocalPath, settings: str) -> None:
     """Rewrites the project at `path` with `settings` as its project_settings.config."""
-    write_zip(path, {**zip_entries(path), "Metadata/project_settings.config": settings})
+    replace_entry(path, "Metadata/project_settings.config", settings)
 
 
 def _with_bed(path: LocalPath, area: list[str]) -> None:
@@ -1138,11 +1104,7 @@ def test_put_3mfs_takes_names_from_a_plain_source(tmp: LocalPath) -> None:
     the unnamed mesh the one left, whose name it keeps."""
     source, project = tmp / "source.3mf", tmp / "named.3mf"
     big, small = box((0, 0, 0), (10, 10, 10)), box((0, 0, 0), (1, 2, 3))
-    plain_3mf_text(
-        source,
-        MODEL_HEAD + mesh_xml(big, "1").replace('id="1"', 'id="1" name="beta"') + mesh_xml(small, "2")
-        + ' </resources>\n <build><item objectid="1"/><item objectid="2"/></build>\n</model>\n',
-    )
+    plain_objects_3mf(source, [(big, "beta"), (small, None)])
     named_project(project, TWO)
 
     put = put_3mfs(source, project)
