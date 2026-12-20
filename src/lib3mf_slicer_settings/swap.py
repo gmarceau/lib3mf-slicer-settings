@@ -32,7 +32,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from ._layout import XY, Layout, _bed, _placements_for_added, _world_box
+from ._layout import XY, Layout, _bed, _Box, _placements_for_added, _world_box
 from ._xmledit import (
     PROD_NS,
     RELS_NS,
@@ -149,7 +149,7 @@ def _swap_package(project: StrPath, package: Package, new: Mesh, *, scrub: bool 
         parsed = _parse_project(package)
         _one_mesh_object(parsed.objects)
         (unit,) = _group_units(parsed.objects)
-        edits, report = _swap_edits(parsed, unit, new, None)
+        edits, report, _ = _swap_edits(parsed, unit, new, None)
     except ThreeMFError as e:
         raise ThreeMFError(f"{project}: {e}") from e
     _write_edits(project, package, edits, scrub=scrub)
@@ -328,10 +328,12 @@ def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> dict[str, list
     return {unit.file: [_SetAttribute(model_spans[obj], "name", name)]}
 
 
-def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None) -> tuple[_PackageEdits, SwapReport]:
+def _swap_edits(
+    project: _Project, unit: _SwapUnit, new: Mesh, name: str | None
+) -> tuple[_PackageEdits, SwapReport, Mesh]:
     """The edits that swap `new` into `unit` — its <mesh> replaced by `new` fitted to its first
     placement (`fit_mesh`), its source_offset_* records set to `new`'s centre, and its name set
-    to `name` when given — and the unit's report. ThreeMFError when its copies are placed in ways
+    to `name` when given — the unit's report, and the fitted mesh. ThreeMFError when its copies are placed in ways
     that differ by more than an XY shift (`_xy_equivalent`)."""
     first = unit.placements[0]
     if any(not _xy_equivalent(first.world, o.world) for o in unit.placements[1:]):
@@ -351,7 +353,7 @@ def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None)
         for entry, entry_edits in _name_edits(project, unit, name).items():
             edits.setdefault(entry, []).extend(entry_edits)
     report = SwapReport(len(unit.placements), unit.mesh.size(), new.size(), first.painted, name if name is not None else unit.name)
-    return _PackageEdits(edits, {}, []), report
+    return _PackageEdits(edits, {}, []), report, fitted
 
 
 def _remove_edits(project: _Project, removed: Sequence[_SwapUnit], keep: Sequence[_SwapUnit]) -> _PackageEdits:
@@ -562,14 +564,20 @@ def _template(project: _Project, unit: _SwapUnit) -> _Template:
     )
 
 
+def _centred(t: _Template, mesh: Mesh) -> tuple[Mesh, _Box]:
+    """`mesh` centred on its object's origin, and its box once turned like the template (no
+    shift). The layout takes an added object's size from that box, `_placed` its transform."""
+    center = mesh.center()
+    local = Mesh([_sub(v, center) for v in mesh.vertices], mesh.triangles, mesh.colors, mesh.seams)
+    return local, _world_box(local.vertices, t.linear)
+
+
 def _placed(t: _Template, a: _Added) -> tuple[Mesh, Affine]:
-    """`a`'s mesh centred on its object's origin, and the build item transform that turns it like
-    the template, centres it at `a.xy` and stands it at the template's lowest Z."""
-    center = a.mesh.center()
-    local = [_sub(v, center) for v in a.mesh.vertices]
-    lo, hi = _world_box(local, t.linear)
+    """`a`'s mesh centred on its object's origin (`_centred`), and the build item transform that
+    turns it like the template, centres it at `a.xy` and stands it at the template's lowest Z."""
+    local, (lo, hi) = _centred(t, a.mesh)
     shift = (a.xy[0] - (lo[0] + hi[0]) / 2, a.xy[1] - (lo[1] + hi[1]) / 2, t.lowest - lo[2])
-    return Mesh(local, a.mesh.triangles, a.mesh.colors, a.mesh.seams), Affine((*t.linear.m[:9], *shift))
+    return local, Affine((*t.linear.m[:9], *shift))
 
 
 def _model_file_text(project: _Project, t: _Template, a: _Added, mesh: Mesh, name: str | None) -> str:
@@ -666,16 +674,14 @@ def _settings_edits(project: _Project, t: _Template, a: _Added, transform: Affin
     return edits
 
 
-def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) -> tuple[_PackageEdits, list[SwapReport]]:
-    """The edits that add each of `added` as an object cloned from `template` (the project's
-    last unit; its last copy), and their reports (`added` set, no `old_size`): a new model file
-    (`_model_file_text`) and its rel in 3D/_rels/3dmodel.model.rels; a root parent <object>
-    (`_parent_object_text`) after the last one; a build <item> (`_item_text`) after the last
-    one, placed by `_placed`; and, when the project has model_settings.config, its records
+def _add_edits(project: _Project, t: _Template, added: Sequence[_Added]) -> tuple[_PackageEdits, list[SwapReport]]:
+    """The edits that add each of `added` as an object cloned from the template `t`, and their
+    reports (`added` set, no `old_size`): a new model file (`_model_file_text`) and its rel in
+    3D/_rels/3dmodel.model.rels; a root parent <object> (`_parent_object_text`) after the last
+    one; a build <item> (`_item_text`) after the last one, placed by `_placed`; and, when the project has model_settings.config, its records
     (`_settings_edits`). The template's mesh is in a model file of its own, placed by a parent
     (the caller checks). A name with no settings record to hold it goes in the `name` attribute
     of the mesh <object>."""
-    t = _template(project, template)
     graph, root_spans = project.graph, project.root.spans
     last_object = list(graph.objects.values())[-1]
     edits: dict[str, list[_XmlEdit]] = {}
@@ -691,7 +697,7 @@ def _add_edits(project: _Project, template: _SwapUnit, added: Sequence[_Added]) 
         ])
         if project.settings is not None:
             edits.setdefault(MODEL_SETTINGS, []).extend(_settings_edits(project, t, a, transform))
-        shown = a.name if a.name is not None else template.name
+        shown = a.name if a.name is not None else t.unit.name
         reports.append(SwapReport(1, None, a.mesh.size(), False, shown, True))
 
     _rel_edits(project, ["/" + a.ids.file for a in added], edits)
@@ -828,22 +834,18 @@ def _swap_meshes_package(
             )
         gathered = _PackageEdits({}, {}, [])
         reports: list[SwapReport] = []
+        placed: list[_Box] = []  # the world boxes of the swapped objects' copies
         for u, m in match.pairs:
-            edits, report = _swap_edits(parsed, units[u], new[m], names[m] if names is not None else None)
+            edits, report, fitted = _swap_edits(parsed, units[u], new[m], names[m] if names is not None else None)
             gathered.merge(edits)
             reports.append(report)
+            placed += [_world_box(fitted.vertices, p.world) for p in units[u].placements]
         if match.removed:
             kept = [units[u] for u, _ in match.pairs]
             gathered.merge(_remove_edits(parsed, [units[u] for u in match.removed], kept))
         if match.added:
-            template = units[-1]
-            placed = [
-                _world_box(fit_mesh(units[u].mesh, new[m], units[u].placements[0].world).vertices, p.world)
-                for u, m in match.pairs
-                for p in units[u].placements
-            ]
-            linear = Affine((*template.placements[-1].world.m[:9], 0.0, 0.0, 0.0))
-            sizes = [_world_box(new[m].vertices, linear).size for m in match.added]
+            template = _template(parsed, units[-1])
+            sizes = [_centred(template, new[m])[1].size for m in match.added]
             at_added = [at[m] for m in match.added] if at is not None else None
             xys = _placements_for_added(placed, sizes, at_added, layout, _bed(package), gap, seed)
             ids = _fresh_ids(parsed, len(match.added))
