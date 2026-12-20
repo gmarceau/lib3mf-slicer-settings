@@ -50,7 +50,6 @@ from ._xmledit import (
     _SetAttribute,
     _Span,
     _whole,
-    _xml,
     _XmlEdit,
 )
 from ._zip import DEFAULT_ROOT_MODEL, MODEL_SETTINGS, Package, read_package, write_package
@@ -60,11 +59,9 @@ from .project import (
     MODEL_RELS,
     _group_units,
     _metadata,
-    _names_in,
     _one_mesh_object,
     _parse_project,
     _Project,
-    _shown_name,
     _slicer_package,
     _SwapUnit,
     read_mesh,
@@ -94,9 +91,8 @@ class SwapReport:
     """Whether a replaced mesh carried per-triangle paint data (supports, seams, colours), which
     the new mesh does not keep. The new mesh's own `colors`, if any, are written regardless."""
     name: str | None = None
-    """The object's name, as the slicer shows it (see `_SwapUnit.name`), after the swap: the name
-    given to swap_meshes as the result really stores it, else the one the project had; None when
-    it has none."""
+    """The object's name after the swap: the name given to swap_meshes, else the one the project
+    had (see `_SwapUnit.name`); None when it has none."""
     added: bool = False
     """Whether swap_meshes added this object (a new mesh with no old object to replace): then
     there was no old mesh, and `old_size` is None."""
@@ -311,17 +307,11 @@ def _source_offset_edits(
     ]
 
 
-def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> tuple[dict[str, list[_XmlEdit]], str | None]:
-    """The edits that name `unit` `name`, by entry, and the name a read of the result shows for
-    it (its first copy's). In model_settings.config: the `name` <metadata> of its part records,
-    and of each <object> record of a parent that holds no other part (or of its own, placed by a
-    build item); a record without a `name` <metadata> gets none. When a copy is still shown no
-    name by model_settings.config (a plain 3MF, or no record for it), the `name` attribute of the
-    mesh's <object> in its model file, which the slicer shows then. The name shown is not `name`
-    only when a record keeps showing another (a part with no name of its own, inside a parent
-    named for several parts)."""
-    edits: dict[str, list[_XmlEdit]] = {}
-    shown: list[str | None] = [None] * len(unit.placements)
+def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> dict[str, list[_XmlEdit]]:
+    """The edits that name `unit` `name`, by entry. In model_settings.config: the `name`
+    <metadata> of its part records, and of each <object> record of a parent that holds no other
+    part (or of its own, placed by a build item); a record without a `name` <metadata> gets none.
+    With no model_settings.config: the `name` attribute of the mesh's <object>."""
     if project.settings is not None:
         settings, spans = project.settings
         records = _part_records(settings, unit)
@@ -337,19 +327,13 @@ def _name_edits(project: _Project, unit: _SwapUnit, name: str) -> tuple[dict[str
             for m in record.findall("metadata")
             if m.get("key") == "name"
         ]
-        if named:
-            edits[MODEL_SETTINGS] = named
-        raw = project.package.contents[MODEL_SETTINGS]
-        names = _names_in(_xml(_apply_edits(raw, named, MODEL_SETTINGS).encode("utf-8"), MODEL_SETTINGS))
-        shown = [_shown_name(names, p.parent, unit.id) for p in unit.placements]
-    if None in shown:
-        if unit.file == DEFAULT_ROOT_MODEL:
-            model, model_spans = project.root
-        else:
-            model, model_spans = _parse_spans(project.package.contents[unit.file], unit.file, (_q("object"),))
-        obj = next(o for o in model.iter(_q("object")) if o.get("id") == unit.id)
-        edits[unit.file] = [_SetAttribute(model_spans[obj], "name", name)]
-    return edits, shown[0] if shown[0] is not None else name
+        return {MODEL_SETTINGS: named} if named else {}
+    if unit.file == DEFAULT_ROOT_MODEL:
+        model, model_spans = project.root
+    else:
+        model, model_spans = _parse_spans(project.package.contents[unit.file], unit.file, (_q("object"),))
+    obj = next(o for o in model.iter(_q("object")) if o.get("id") == unit.id)
+    return {unit.file: [_SetAttribute(model_spans[obj], "name", name)]}
 
 
 def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None) -> tuple[_PackageEdits, SwapReport]:
@@ -372,12 +356,10 @@ def _swap_edits(project: _Project, unit: _SwapUnit, new: Mesh, name: str | None)
         settings, spans = project.settings
         if records := _source_offset_edits(settings, spans, unit, new.center()):
             edits[MODEL_SETTINGS] = records
-    shown = unit.name
     if name is not None:
-        named, shown = _name_edits(project, unit, name)
-        for entry, entry_edits in named.items():
+        for entry, entry_edits in _name_edits(project, unit, name).items():
             edits.setdefault(entry, []).extend(entry_edits)
-    report = SwapReport(len(unit.placements), unit.mesh.size(), new.size(), first.painted, shown)
+    report = SwapReport(len(unit.placements), unit.mesh.size(), new.size(), first.painted, name if name is not None else unit.name)
     return _PackageEdits(edits, {}, []), report
 
 

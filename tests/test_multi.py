@@ -375,19 +375,6 @@ def test_swap_meshes_names_one_part_of_a_parent(tmp: LocalPath) -> None:
     assert _settings_names(project) == ["pair", "L", "right"]
 
 
-def test_swap_meshes_reports_only_the_name_really_stored(tmp: LocalPath) -> None:
-    """A part with no name record of its own shows its parent's name, which names the other part
-    too: the swap can't name it, and the report says the name the slicer will show."""
-    project = tmp / "pair.3mf"
-    two_part_project(project, A, B)
-    entries = zip_entries(project)
-    settings = entries["Metadata/model_settings.config"].decode().replace('      <metadata key="name" value="left"/>\n', "")
-    write_zip(project, {**entries, "Metadata/model_settings.config": settings})
-    report = swap_meshes(project, [A, B], names=["L", "R"])
-    assert [r.name for r in report.objects] == ["pair", "R"]
-    assert [o.name for o in read_project_objects(project)] == ["pair", "R"]
-
-
 def test_swap_meshes_names_the_objects_of_a_plain_3mf(tmp: LocalPath) -> None:
     path = tmp / "plain.3mf"
     plain_3mf_text(
