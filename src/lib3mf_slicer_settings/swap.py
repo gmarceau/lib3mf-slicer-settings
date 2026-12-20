@@ -529,10 +529,13 @@ class _Template(NamedTuple):
 
 def _template(project: _Project, unit: _SwapUnit) -> _Template:
     """The `_Template` of `unit`. ThreeMFError when the root model declares no production prefix
-    (a new component needs p:path)."""
+    (a new component needs p:path), or when the template's parent places its mesh more than once
+    (Creality Print doesn't save that)."""
     last = unit.placements[-1]
     parent_id = last.parent
     assert parent_id is not None  # the caller refuses a template placed directly
+    if sum(key == (unit.file, unit.id) for _, key in project.graph.components[parent_id]) > 1:
+        raise ThreeMFError(f"object {parent_id} places object {unit.id} more than once: can't clone it")
     root_prefix = project.root.prefixes.get(PROD_NS)
     if root_prefix is None:
         raise ThreeMFError(f"{DEFAULT_ROOT_MODEL} declares no prefix for {PROD_NS}, needed for p:path")

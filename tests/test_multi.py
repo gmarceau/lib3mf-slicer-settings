@@ -781,23 +781,23 @@ def test_swap_meshes_adds_one_part_of_a_two_part_parent(tmp: LocalPath) -> None:
 TEMPLATES: dict[str, Callable[[LocalPath, Mesh, list[str]], None]] = {
     "named_project": lambda path, mesh, placements: named_project(path, [(mesh, placements[0], "alpha")]),
     "multi_item_project": multi_item_project,
-    "shared_child_project": shared_child_project,
     "copies_project": copies_project,
 }
 """Builders of a template with one mesh object: named_project places it once, the others twice."""
-KNOWN_TO_FAIL = {
-    "shared_child_project": "the added parent keeps every component of the template's mesh: two copies of the new "
-    "mesh in one spot (bead l3s-dbc)",
-}
 
 
-@pytest.mark.parametrize(
-    "build",
-    [
-        pytest.param(b, id=name, marks=[pytest.mark.xfail(strict=True, reason=KNOWN_TO_FAIL[name])] if name in KNOWN_TO_FAIL else [])
-        for name, b in TEMPLATES.items()
-    ],
-)
+def test_swap_meshes_refuses_to_add_from_a_parent_placing_its_mesh_twice(tmp: LocalPath) -> None:
+    """Creality Print doesn't save a parent with two components of one mesh: adding from one fails."""
+    project = tmp / "template.3mf"
+    shared_child_project(project, B, ["1 0 0 0 1 0 0 0 1 60 100 10", "1 0 0 0 1 0 0 0 1 120 100 10"])
+    before = project.read_bytes()
+
+    with pytest.raises(ThreeMFError, match="more than once"):
+        swap_meshes(project, [B, B])
+    assert project.read_bytes() == before
+
+
+@pytest.mark.parametrize("build", list(TEMPLATES.values()), ids=list(TEMPLATES))
 @pytest.mark.parametrize("rotation, lowest", [(IDENTITY_AT, 6), (ROT_X_90, 7)], ids=["upright", "turned-about-x"])
 def test_swap_meshes_adds_objects_turned_and_set_like_the_template(
     tmp: LocalPath, build: Callable[[LocalPath, Mesh, list[str]], None], rotation: str, lowest: float
