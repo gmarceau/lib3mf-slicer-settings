@@ -51,7 +51,7 @@ from lib3mf_slicer_settings import (
 
 # Put a fresh OpenSCAD export into the project saved by the slicer; its settings are kept.
 report = swap_mesh("hanger_print.3mf", read_mesh("hanger.stl"))
-print(report.objects, report.new_size, report.dropped_paint)
+print(report.copies, report.new_size, report.dropped_paint)
 
 # Multi-colour: one filament number per triangle (0 = the object's own), here filament 2 above 10 mm.
 m = read_mesh("hanger.stl")
@@ -61,7 +61,7 @@ swap_mesh("hanger_print.3mf", Mesh(m.vertices, m.triangles, [2 if m.vertices[a][
 # its mesh is swapped; anything else is written as a fresh copy of the file (the report is None
 # then).
 if (report := put_3mf("build/hanger.3mf", "hanger_print.3mf")) is not None:
-    print(report.objects, report.new_size, report.dropped_paint)
+    print(report.copies, report.new_size, report.dropped_paint)
 
 # Before publishing a project:
 scrub_paths("hanger_print.3mf")        # -> how many source paths were cut down
@@ -159,8 +159,8 @@ object.
   other objects, falling back to the row. This only matters on first open: the slicer can
   re-arrange the plate.
 - **Report.** `MultiSwapReport.objects` holds one `SwapReport` per object of the result, in build
-  order, the added ones last (`added=True`, `old_size=None`); `added` and `removed` count the
-  objects added and removed. `SwapReport.objects` is the number of copies of that object.
+  order, the added ones last (`old_size=None`, so `added` is True); `added` and `removed` count the
+  objects added and removed. `SwapReport.copies` is the number of copies of that object.
 - **Stale until re-saved.** The plate thumbnails (`Metadata/plate_N.png`, ...) and the bounding
   boxes in `Metadata/plate_N.json` are left as they were; the slicer rewrites them on its next
   save.

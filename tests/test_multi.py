@@ -167,7 +167,7 @@ def test_swap_meshes_two_by_position_keeps_everything_but_the_meshes(tmp: LocalP
     assert list(after) == list(before)
     for name in ("3D/3dmodel.model", "Metadata/project_settings.config", "Metadata/plate_1.png", "_rels/.rels"):
         assert after[name] == before[name], name
-    assert [(r.objects, r.name, r.added) for r in report.objects] == [(1, "alpha", False), (1, "beta", False)]
+    assert [(r.copies, r.name, r.added) for r in report.objects] == [(1, "alpha", False), (1, "beta", False)]
     assert [r.new_size for r in report.objects] == [(10, 20, 30), (2, 4, 6)]
     assert (report.added, report.removed) == (0, 0)
 
@@ -230,7 +230,7 @@ def test_swap_meshes_of_two_parts_of_one_parent_sets_each_parts_records(tmp: Loc
 
     report = swap_meshes(project, [box((0, 0, 0), (10, 20, 30)), box((5, 5, 5), (7, 9, 11))])
 
-    assert [(r.objects, r.name) for r in report.objects] == [(1, "left"), (1, "right")]
+    assert [(r.copies, r.name) for r in report.objects] == [(1, "left"), (1, "right")]
     assert [m.size() for m in read_meshes(project)] == [(10, 20, 30), (2, 4, 6)]
     assert lowest_world_z(project) == pytest.approx(lowest_before)
     assert [x for c in world_centres(project) for x in c[:2]] == pytest.approx([x for c in centres_before for x in c[:2]])
@@ -258,7 +258,7 @@ def test_swap_meshes_keeps_copies_together(tmp: LocalPath) -> None:
     project = tmp / "copies.3mf"
     copies_project(project, A, [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=1)])
     report = swap_meshes(project, [box((0, 0, 0), (3, 3, 3))])
-    assert [r.objects for r in report.objects] == [2]
+    assert [r.copies for r in report.objects] == [2]
     assert lowest_world_z(project) == pytest.approx([0, 0])
 
 
@@ -421,7 +421,7 @@ def test_swap_meshes_three_to_one_removes_the_extra_objects(tmp: LocalPath) -> N
     swap_meshes(alone, [new])
 
     assert zip_entries(project) == zip_entries(alone)
-    assert [(r.objects, r.name, r.added) for r in report.objects] == [(1, "alpha", False)]
+    assert [(r.copies, r.name, r.added) for r in report.objects] == [(1, "alpha", False)]
     assert (report.added, report.removed) == (0, 2)
     assert read_meshes(project) == read_meshes(alone)
 
@@ -569,7 +569,7 @@ def test_swap_meshes_one_to_three_adds_objects_in_a_row(tmp: LocalPath) -> None:
     for name in ("Metadata/project_settings.config", "Metadata/plate_1.png", "_rels/.rels"):
         assert after[name] == before[name], name
     assert (report.added, report.removed) == (2, 0)
-    assert [(r.objects, r.name, r.added, r.old_size) for r in report.objects] == [
+    assert [(r.copies, r.name, r.added, r.old_size) for r in report.objects] == [
         (1, "alpha", False, (2, 2, 2)), (1, "wide", True, None), (1, "small", True, None)
     ]
     assert [r.new_size for r in report.objects] == [(2, 2, 2), (10, 20, 30), (2, 4, 6)]

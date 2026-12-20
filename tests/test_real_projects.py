@@ -262,7 +262,7 @@ def test_swap_mesh_changes_only_the_mesh(cube: LocalPath) -> None:
     after = zip_entries(cube)
     assert changed(before, after) == [CUBE_OBJECT]
     assert list(after) == list(before)  # same entries, same order
-    assert (report.objects, report.old_size, report.new_size, report.name) == (1, (26, 26, 26), (10, 10, 10), "Red PETG")
+    assert (report.copies, report.old_size, report.new_size, report.name) == (1, (26, 26, 26), (10, 10, 10), "Red PETG")
     (obj,) = read_project_objects(cube)
     assert close(obj.mesh.size(), (10, 10, 10)) and close(obj.mesh.center()[:2] + (0,), (0, 0, 0))
     assert lowest_world_z(obj) == pytest.approx(0)  # still on the bed

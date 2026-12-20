@@ -50,9 +50,9 @@ def test_mesh_object_is_constructible_and_annotatable_from_the_root() -> None:
 def test_multi_swap_report_is_constructible_from_the_root() -> None:
     """swap_meshes returns a MultiSwapReport: a caller names it from the root, and each of its
     objects is a SwapReport with the object's name and whether it was added."""
-    one = SwapReport(1, (1, 1, 1), (2, 2, 2), False, name="puff", added=True)
-    report: MultiSwapReport = MultiSwapReport(objects=(one,), added=1, removed=0)
-    assert report.objects[0].name == "puff" and report.objects[0].added
+    one = SwapReport(1, None, (2, 2, 2), False, name="puff")
+    report: MultiSwapReport = MultiSwapReport(objects=(one,), removed=0)
+    assert report.objects[0].name == "puff" and report.objects[0].added and report.added == 1
     assert SwapReport(1, (1, 1, 1), (2, 2, 2), False).name is None
 
 

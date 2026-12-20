@@ -69,7 +69,7 @@ def test_swap_mesh_keeps_everything_but_the_mesh(tmp: LocalPath) -> None:
     report = swap_mesh(project, new)
 
     after = zip_entries(project)
-    assert report.objects == 1 and not report.dropped_paint
+    assert report.copies == 1 and not report.dropped_paint
     assert list(after) == list(before)  # same entries, same order
     for name in ("Metadata/project_settings.config", "Metadata/plate_1.png", "3D/3dmodel.model", "_rels/.rels"):
         assert after[name] == before[name], name
@@ -92,7 +92,7 @@ def test_swap_of_agreeing_copies(tmp: LocalPath) -> None:
 
     report = swap_mesh(copies, new)
 
-    assert report.objects == 2  # instances: one per placement, not per mesh file
+    assert report.copies == 2  # instances: one per placement, not per mesh file
     swap_mesh(single, new)
     assert zip_entries(copies)["3D/Objects/object_1.model"] == zip_entries(single)["3D/Objects/object_1.model"]
     objects = read_project_objects(copies)
@@ -108,7 +108,7 @@ def test_swap_of_agreeing_components(tmp: LocalPath) -> None:
 
     report = swap_mesh(shared, new)
 
-    assert report.objects == 2  # instances: one per component placement
+    assert report.copies == 2  # instances: one per component placement
     swap_mesh(single, new)
     assert zip_entries(shared)["3D/Objects/object_1.model"] == zip_entries(single)["3D/Objects/object_1.model"]
 
@@ -119,7 +119,7 @@ def test_swap_of_copies_whose_heights_differ_by_rounding(tmp: LocalPath) -> None
     copies_project(
         project, box((-1, -1, -1), (1, 1, 1)), [IDENTITY_AT.format(x=0, y=0, z=1), IDENTITY_AT.format(x=50, y=0, z=1.0000001)]
     )
-    assert swap_mesh(project, box((0, 0, 0), (3, 3, 3))).objects == 2
+    assert swap_mesh(project, box((0, 0, 0), (3, 3, 3))).copies == 2
 
 
 def test_swap_rejects_copies_at_different_heights(tmp: LocalPath) -> None:
@@ -285,7 +285,7 @@ def test_swap_splices_the_compact_dialect_it_never_writes(tmp: LocalPath) -> Non
     path = tmp / "compact.3mf"
     compact_3mf(path, box((-1, -1, -1), (1, 1, 1)))
 
-    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).objects == 1
+    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).copies == 1
 
     model = zip_entries(path)["3D/3dmodel.model"].decode()
     assert model.startswith(
@@ -301,7 +301,7 @@ def test_swap_splices_single_quoted_attributes(tmp: LocalPath) -> None:
     object_xml = mesh_xml(box((-1, -1, -1), (1, 1, 1))).replace('"', "'")  # the id the old regex never matched
     plain_3mf_text(path, MODEL_HEAD + object_xml + ' </resources>\n <build><item objectid="1"/></build>\n</model>\n')
 
-    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).objects == 1
+    assert swap_mesh(path, box((0, 0, 0), (3, 3, 3))).copies == 1
     assert close(read_mesh(path).size(), (3, 3, 3))
 
 
@@ -354,7 +354,7 @@ def test_put_3mf_copies_plain_and_swaps_projects(tmp: LocalPath) -> None:
     creality_project(project, [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     report = put_3mf(new, project)
     assert report is not None
-    assert report.objects == 1 and not report.dropped_paint
+    assert report.copies == 1 and not report.dropped_paint
     assert report.old_size is not None and close(report.old_size, (2, 2, 2)) and close(report.new_size, (4, 4, 4))
     assert is_slicer_project(project)  # settings kept: it is still a slicer project
     assert close(read_mesh(project).size(), (4, 4, 4))
@@ -400,7 +400,7 @@ def test_put_3mf_reads_dst_once(tmp: LocalPath, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("lib3mf_slicer_settings.swap.read_package", counting)
 
     report = put_3mf(new, project)
-    assert report is not None and report.objects == 1
+    assert report is not None and report.copies == 1
     assert [p for p in reads if p == project] == [project]  # dst: exactly one read
 
 
@@ -446,7 +446,7 @@ def test_accepts_pathlib_and_str_paths(tmp: LocalPath) -> None:
     creality_project(Path(project), [(box((-1, -1, -1), (1, 1, 1)), IDENTITY_AT.format(x=0, y=0, z=1))])
     binary_stl(str(tmp / "n.stl"), box((0, 0, 0), (2, 2, 2)))
     assert is_slicer_project(Path(project)) and is_slicer_project(str(project))
-    assert swap_mesh(Path(project), read_mesh(Path(tmp / "n.stl"))).objects == 1
+    assert swap_mesh(Path(project), read_mesh(Path(tmp / "n.stl"))).copies == 1
 
 
 # ---------------------------------------------------------------- per-triangle colours and seams

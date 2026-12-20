@@ -76,9 +76,9 @@ looser than the 9 significant digits transforms are written with."""
 class SwapReport:
     """What swap_mesh changed, as data to word the outcome with."""
 
-    objects: int
-    """How many objects had their mesh replaced: one per placement, so copies of one object
-    (several build items or components for it) each count."""
+    copies: int
+    """How many copies of the object had their mesh replaced: one per placement (build item or
+    component)."""
     old_size: Vec | None
     """The bounding-box size the replaced meshes shared; None for an added object (no old mesh)."""
     new_size: Vec
@@ -89,9 +89,11 @@ class SwapReport:
     name: str | None = None
     """The object's name after the swap: the name given to swap_meshes, else the one the project
     had (see `_SwapUnit.name`); None when it has none."""
-    added: bool = False
-    """Whether swap_meshes added this object (a new mesh with no old object to replace): then
-    there was no old mesh, and `old_size` is None."""
+
+    @property
+    def added(self) -> bool:
+        """Whether swap_meshes added this object: it had no old mesh (`old_size` is None)."""
+        return self.old_size is None
 
 
 def fit_mesh(old: Mesh, new: Mesh, world: Affine) -> Mesh:
@@ -202,12 +204,15 @@ class MultiSwapReport:
 
     objects: tuple[SwapReport, ...]
     """One report per object of the result, in build order: the swapped ones, then the added
-    ones (SwapReport.added). `objects` of each is the number of copies of that object."""
-    added: int
-    """How many objects were added: new meshes beyond the project's objects."""
+    ones (SwapReport.added)."""
     removed: int
     """How many objects were removed: the project's objects beyond the new meshes, with all
     their copies."""
+
+    @property
+    def added(self) -> int:
+        """How many objects were added: new meshes beyond the project's objects."""
+        return sum(r.added for r in self.objects)
 
 
 @dataclass(frozen=True)
@@ -671,7 +676,7 @@ def _settings_edits(project: _Project, t: _Template, a: _Added, transform: Affin
 
 def _add_edits(project: _Project, t: _Template, added: Sequence[_Added]) -> tuple[_PackageEdits, list[SwapReport]]:
     """The edits that add each of `added` as an object cloned from the template `t`, and their
-    reports (`added` set, no `old_size`): a new model file (`_model_file_text`) and its rel in
+    reports (no `old_size`): a new model file (`_model_file_text`) and its rel in
     3D/_rels/3dmodel.model.rels; a root parent <object> (`_parent_object_text`) after the last
     one; a build <item> (`_item_text`) after the last one, placed by `_placed`; and, when the project has model_settings.config, its records
     (`_settings_edits`). The template's mesh is in a model file of its own, placed by a parent
@@ -693,7 +698,7 @@ def _add_edits(project: _Project, t: _Template, added: Sequence[_Added]) -> tupl
         if project.settings is not None:
             edits.setdefault(MODEL_SETTINGS, []).extend(_settings_edits(project, t, a, transform))
         shown = a.name if a.name is not None else t.unit.name
-        reports.append(SwapReport(1, None, a.mesh.size(), False, shown, True))
+        reports.append(SwapReport(1, None, a.mesh.size(), False, shown))
 
     package_edits = _PackageEdits(edits, add, [])
     package_edits.merge(_rel_edits(project, ["/" + a.ids.file for a in added]))
@@ -855,7 +860,7 @@ def _swap_meshes_package(
             gathered.merge(edits)
             reports += added_reports
     _write_edits(project, package, gathered, scrub=scrub)
-    return MultiSwapReport(tuple(reports), len(match.added), len(match.removed))
+    return MultiSwapReport(tuple(reports), len(match.removed))
 
 
 def put_3mf(new_3mf: StrPath, dst: StrPath) -> SwapReport | None:
