@@ -16,7 +16,6 @@ vacuous); the tests here re-patch them to tmp fixtures.
 from __future__ import annotations
 
 import json
-import sys
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -32,7 +31,6 @@ from lib3mf_slicer_settings.section import Section
 from lib3mf_slicer_settings.sections import BASELINE, _BASELINE, profile_keys, reset_memo, section_of
 
 real_discovery = sections._profiles_dir  # captured before conftest's autouse fixture patches the name
-real_cache_path = sections._cache_path
 
 # The four keys the old generator found in more than one kind of profile: left out of the
 # baseline on purpose, like the generated table left them out (they stay unclassified).
@@ -382,30 +380,3 @@ def test_no_slicer_writes_no_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert section_of("layer_height") is Section.PROCESS
     assert section_of("p_only") is None
     assert not cache.parent.exists()
-
-
-@pytest.mark.parametrize(
-    ("platform", "env", "expected"),
-    [
-        ("darwin", {}, "home/Library/Caches"),
-        ("linux", {}, "home/.cache"),
-        ("linux", {"XDG_CACHE_HOME": "/xdg"}, "/xdg"),
-        ("linux", {"XDG_CACHE_HOME": "relative"}, "home/.cache"),  # XDG: a relative value is ignored
-        ("win32", {"LOCALAPPDATA": "/local"}, "/local"),
-        ("win32", {}, None),
-    ],
-)
-def test_the_cache_lives_in_the_user_cache_dir(
-    platform: str, env: dict[str, str], expected: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
-    for name in ("XDG_CACHE_HOME", "LOCALAPPDATA"):
-        monkeypatch.delenv(name, raising=False)
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    if expected is None:
-        assert real_cache_path() is None
-    else:
-        base = tmp_path / expected if expected.startswith("home") else Path(expected)
-        assert real_cache_path() == base / "lib3mf-slicer-settings" / "sections.json"

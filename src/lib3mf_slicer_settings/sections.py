@@ -4,8 +4,8 @@ The baseline is hand-written: the keys a program realistically sets, a few dozen
 of it, the installed slicer's own profiles are read at first use (a one-second walk of
 <profiles>/<vendor>/{process,filament,machine}/*.json; LIB3MF_PROFILES points elsewhere) and the
 keys they classify win, so a slicer-equipped machine knows every key the slicer knows — fresh
-across slicer updates, where a shipped table goes stale. The derived table is cached in the user
-cache dir (lib3mf-slicer-settings/sections.json) until the profiles change, so the walk runs
+across slicer updates, where a shipped table goes stale. On macOS the derived table is cached in
+~/Library/Caches/lib3mf-slicer-settings/sections.json until the profiles change, so the walk runs
 once per slicer update; deleting the file is always safe. A key outside both is nobody's guess:
 its value is applied all the same, it just isn't marked as changed from the preset (and shows up
 in SettingsReport.unclassified). The keys the old generator left out as ambiguous (in more than
@@ -129,23 +129,11 @@ def _profiles_dir() -> Path | None:
 
 
 def _cache_path() -> Path | None:
-    """Where the derived table is cached between processes, in the user cache dir (hand-rolled,
-    no dependency): macOS ~/Library/Caches, Windows %LOCALAPPDATA%, else $XDG_CACHE_HOME or
-    ~/.cache. None when there is no such dir (no LOCALAPPDATA, no home): no cache, in-memory only."""
-    try:
-        if sys.platform == "darwin":
-            base = Path.home() / "Library" / "Caches"
-        elif sys.platform == "win32":
-            local = os.environ.get("LOCALAPPDATA")
-            if not local:
-                return None
-            base = Path(local)
-        else:
-            xdg = os.environ.get("XDG_CACHE_HOME")
-            base = Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".cache"  # XDG: relative = unset
-    except RuntimeError:  # Path.home() with no home to find
+    """Where the derived table is cached between processes: ~/Library/Caches on macOS, None
+    elsewhere (no cache, in-memory only; the slicers are only looked for on macOS anyway)."""
+    if sys.platform != "darwin":
         return None
-    return base / "lib3mf-slicer-settings" / "sections.json"
+    return Path.home() / "Library" / "Caches" / "lib3mf-slicer-settings" / "sections.json"
 
 
 def _fingerprint(profiles: Path) -> list[int]:

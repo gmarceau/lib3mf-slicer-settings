@@ -381,7 +381,7 @@ def apply_print_settings(project: StrPath, settings: Mapping[str, SettingValue])
     links are refused. A single value for a per-extruder/filament list fills every entry. The
     section a changed key is marked in comes from sections.py's table: the built-in baseline, plus
     the installed slicer's profiles read at first use when it can be found (LIB3MF_PROFILES
-    points elsewhere; cached in the user cache dir until they change); a key neither knows is
+    points elsewhere; cached in ~/Library/Caches on macOS until they change); a key neither knows is
     still set, unmarked. Untouched
     bytes are kept: the other entries of the 3MF are written back unchanged, and inside the
     settings only the changed values are swapped in — unless the file is already written the
